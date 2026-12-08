@@ -3181,6 +3181,7 @@ dependencies = [
  "bytes",
  "cbc",
  "chrono",
+ "dispatch2",
  "encoding_rs",
  "flate2",
  "futures-util",
@@ -3193,6 +3194,12 @@ dependencies = [
  "lru",
  "md-5",
  "num-bigint",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-core-foundation",
+ "objc2-foundation",
+ "objc2-quartz-core",
+ "objc2-web-kit",
  "parking_lot",
  "quick-xml",
  "rand 0.8.8",
@@ -3220,7 +3227,9 @@ dependencies = [
  "url",
  "uuid",
  "webkit2gtk",
+ "webview2-com",
  "which",
+ "windows",
 ]
 
 [[package]]

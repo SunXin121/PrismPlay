@@ -52,6 +52,7 @@ rsa = "0.9"
 num-bigint = "0.4"
 encoding_rs = "0.8"
 flate2 = "1"
+libloading = "0.8"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.19"
@@ -59,7 +60,64 @@ gdk = "0.19"
 glib = "0.22"
 webkit2gtk = { version = "3.1", features = ["v2_34"] }
 libc = "0.2"
-libloading = "0.8"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+libc = "0.2"
+webview2-com = "0.39"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_DirectComposition",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
+objc2 = { version = "0.6.4", features = ["disable-encoding-assertions"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "objc2-core-foundation",
+    "NSGeometry",
+    "NSKeyValueCoding",
+    "NSObject",
+    "NSString",
+    "NSThread",
+    "NSValue",
+] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "objc2-core-foundation",
+    "objc2-quartz-core",
+    "NSColor",
+    "NSGraphics",
+    "NSResponder",
+    "NSView",
+    "NSWindow",
+] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "objc2-core-foundation",
+    "CALayer",
+    "CAOpenGLLayer",
+    "CATransaction",
+] }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "objc2-app-kit",
+    "objc2-core-foundation",
+    "WKWebView",
+] }
 
 [dev-dependencies]
 tempfile = "3"

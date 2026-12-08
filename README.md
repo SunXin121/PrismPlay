@@ -82,10 +82,10 @@
 | 平台 | 架构 | 安装包格式 | 状态 | 说明 |
 | :--- | :--- | :--- | :---: | :--- |
 | **Linux** | `x86_64` | `.AppImage` / `.deb` / `.rpm` | ✅ 完整支持 | 支持 X11 / Wayland，原生 GTK + OpenGL `libmpv` 内嵌渲染，随包内置 `libmpv.so.2` |
-| **macOS** | `arm64` (Apple Silicon) / `x64` (Intel) | `.dmg` | 🚧 预览构建 | 应用主体与打包流水线就绪（内置 `libmpv.2.dylib`）；原生 `libmpv` 内嵌渲染宿主开发中 |
-| **Windows** | `x86_64` | `-setup.exe` (NSIS) / `.msi` | 🚧 预览构建 | 应用主体与打包流水线就绪（内置 `libmpv-2.dll`）；原生 `libmpv` 内嵌渲染宿主开发中 |
+| **macOS** | `arm64` (Apple Silicon) / `x64` (Intel) | `.dmg` | ✅ 原生支持 | 原生 `NSView` + `CAOpenGLLayer`（CGL / VideoToolbox 零拷贝）`libmpv` 内嵌渲染 + `WKWebView` 透明打孔，随包内置 `libmpv.2.dylib` |
+| **Windows** | `x86_64` | `-setup.exe` (NSIS) / `.msi` | ✅ 原生支持 | 原生 D3D11 Render API + DirectComposition（`d3d11va` 零拷贝）`libmpv` 内嵌渲染 + WebView2 透明打孔（旧版 `libmpv-2.dll` 自动回退子窗口 `wid`），随包内置 `libmpv-2.dll` |
 
-> **说明**：欢迎熟悉 Windows（Direct3D / OpenGL HWND）或 macOS（Metal / Cocoa `NSView`）图形集成的开发者提交 PR 完善跨平台原生 `libmpv` 内嵌渲染宿主（入口位于 [`src-tauri/src/embedded_mpv.rs`](src-tauri/src/embedded_mpv.rs)）。
+> **说明**：三端原生 `libmpv` 内嵌渲染宿主实现位于 [`src-tauri/src/embedded_mpv/`](src-tauri/src/embedded_mpv/)（`linux.rs` / `macos.rs` / `windows.rs` / `common.rs`）。
 
 ---
 

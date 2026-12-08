@@ -1241,7 +1241,7 @@ pub struct MpvDetectInfo {
     pub available_backends: Vec<String>,
     pub embedded_supported: bool,
     pub embedded_reason: Option<String>,
-    /// "libmpv-opengl" | "standalone-ipc"
+    /// "libmpv-opengl" | "libmpv-d3d11" | "libmpv-wid" | "unavailable"
     pub embedded_mode: String,
     pub native_window_handle_available: bool,
 }

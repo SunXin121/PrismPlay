@@ -1584,7 +1584,7 @@ export interface MpvDetectInfo {
   availableBackends: string[];
   embeddedSupported: boolean;
   embeddedReason?: string | null;
-  embeddedMode: 'libmpv-opengl' | 'standalone-ipc' | string;
+  embeddedMode: 'libmpv-opengl' | 'libmpv-d3d11' | 'libmpv-wid' | 'unavailable' | string;
   nativeWindowHandleAvailable: boolean;
 }
 
