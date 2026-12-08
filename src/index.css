@@ -1,0 +1,363 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --brand-50: 236 253 245;
+    --brand-100: 209 250 229;
+    --brand-200: 167 243 208;
+    --brand-300: 110 231 183;
+    --brand-400: 52 211 153;
+    --brand-500: 16 185 129;
+    --brand-600: 5 150 105;
+    --brand-700: 4 120 87;
+    --brand-800: 6 95 70;
+    --brand-900: 6 78 59;
+    --brand-950: 2 44 34;
+    --brand2-300: 94 234 212;
+    --brand2-400: 45 212 191;
+    --brand2-500: 20 184 166;
+    --brand2-600: 13 148 136;
+    --theme-primary: #059669;
+    --theme-primary-hover: #047857;
+    --theme-bg: #f8fafc;
+    --theme-bg-secondary: #ffffff;
+    --theme-text: #0f172a;
+    --theme-text-secondary: #475569;
+    --theme-border: rgba(226, 232, 240, 0.72);
+    --theme-chrome-light: rgba(255, 255, 255, 0.68);
+    --theme-chrome-light-solid: rgba(255, 255, 255, 0.92);
+    --theme-bg-light-grad:
+      radial-gradient(ellipse 80% 45% at 50% -10%, rgb(var(--brand-500) / 0.08), transparent 65%),
+      linear-gradient(180deg, #f8fafc 0%, #ffffff 30%, #f8fafc 100%);
+  }
+
+  .dark {
+    --theme-primary: #10b981;
+    --theme-primary-hover: #059669;
+    --theme-bg: #05080d;
+    --theme-bg-secondary: #0f172a;
+    --theme-text: #f1f5f9;
+    --theme-text-secondary: #94a3b8;
+    --theme-border: rgba(51, 65, 85, 0.58);
+    --theme-chrome-dark: rgba(15, 23, 42, 0.72);
+    --theme-chrome-dark-solid: rgba(15, 23, 42, 0.92);
+    --theme-bg-dark-grad:
+      radial-gradient(ellipse 80% 42% at 50% -12%, rgb(var(--brand-500) / 0.11), transparent 65%),
+      linear-gradient(180deg, #06090f 0%, #000000 45%, #05080d 100%);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+  }
+
+  body {
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+    overflow-x: hidden;
+  }
+}
+
+html:not(.prism-embedded-active) {
+  background-color: var(--theme-bg);
+}
+
+/* Punch-through transparency when native libmpv GtkGLArea renders beneath WebView */
+html.prism-embedded-active,
+html.prism-embedded-active body,
+html.prism-embedded-active #root {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
+/* Lock viewport scrollbars during player fullscreen / web-fullscreen */
+html.prism-immersive,
+html.prism-immersive body {
+  overflow: hidden !important;
+  height: 100% !important;
+}
+
+/* Hide scrollbars cleanly for MoonTV scrollable rows & capsules */
+.scrollbar-hide {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.scrollbar-hide::-webkit-scrollbar {
+  display: none;
+}
+
+/* Subtle custom scrollbars for desktop */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgb(var(--brand-500) / 0.6);
+}
+.dark ::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.35);
+}
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: rgb(var(--brand-500) / 0.55);
+}
+
+/* Subtle ambient glow driven by active theme CSS variables */
+.prism-bg-light {
+  background: var(--theme-bg-light-grad);
+  background-color: var(--theme-bg, #f8fafc);
+}
+.dark .prism-bg-dark {
+  background: var(--theme-bg-dark-grad);
+  background-color: var(--theme-bg, #05080d);
+}
+
+/* Range input styling */
+input[type='range'].prism-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+input[type='range'].prism-slider::-webkit-slider-runnable-track {
+  height: 5px;
+  border-radius: 9999px;
+  background: rgba(148, 163, 184, 0.3);
+}
+input[type='range'].prism-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: rgb(var(--brand-500));
+  margin-top: -4.5px;
+  box-shadow: 0 0 0 2px rgb(var(--brand-500) / 0.25);
+  transition: transform 0.12s ease;
+}
+input[type='range'].prism-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.18);
+}
+
+/* ==================================================================
+   MoonTVPlus Rating Badges (T2.9): flag / medal
+   Tiers: hi (>=8.0 gold glow) / mid (theme accent) / lo (cool slate)
+   ================================================================== */
+.mtv-rate {
+  --rate-hi-a: #ffd54a;
+  --rate-hi-b: #ff8a3d;
+  --rate-hi-ink: #4a2600;
+  --rate-mid-a: var(--theme-primary, #10b981);
+  --rate-mid-b: var(--theme-primary-hover, #059669);
+  --rate-mid-ink: #ffffff;
+  --rate-lo-a: #9fb0cc;
+  --rate-lo-b: #6b7d9e;
+  --rate-lo-ink: #1e293b;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+  pointer-events: none;
+}
+.mtv-rate svg {
+  display: block;
+}
+
+.mtv-rate-flag {
+  position: absolute;
+  top: 0;
+  right: 8px;
+  z-index: 12;
+  width: 34px;
+  padding: 5px 0 13px;
+  text-align: center;
+  color: #fff;
+  font-weight: 800;
+  font-size: 13px;
+  line-height: 1;
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 82%, 0 100%);
+  filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.28));
+  transition: opacity 0.2s ease;
+}
+.mtv-rate-flag .mtv-rate-stars {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  margin-bottom: 3px;
+}
+.mtv-rate-flag .mtv-rate-stars svg {
+  width: 7px;
+  height: 7px;
+}
+.mtv-rate-flag.hi {
+  background: linear-gradient(180deg, var(--rate-hi-a), var(--rate-hi-b));
+  color: var(--rate-hi-ink);
+  filter: drop-shadow(0 2px 5px rgba(255, 165, 50, 0.6));
+}
+.mtv-rate-flag.hi .mtv-rate-stars svg {
+  fill: var(--rate-hi-ink);
+}
+.mtv-rate-flag.mid {
+  background: linear-gradient(180deg, var(--rate-mid-a), var(--rate-mid-b));
+  color: var(--rate-mid-ink);
+}
+.mtv-rate-flag.mid .mtv-rate-stars svg {
+  fill: var(--rate-mid-ink);
+}
+.mtv-rate-flag.lo {
+  background: linear-gradient(180deg, var(--rate-lo-a), var(--rate-lo-b));
+  color: var(--rate-lo-ink);
+}
+.mtv-rate-flag.lo .mtv-rate-stars svg {
+  fill: var(--rate-lo-ink);
+}
+
+.mtv-rate-medal {
+  position: absolute;
+  top: 3px;
+  right: 5px;
+  z-index: 12;
+  width: 34px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  filter: drop-shadow(0 3px 5px rgba(0, 0, 0, 0.35));
+  transition: transform 0.25s ease-out, opacity 0.2s ease;
+}
+.mtv-rate-medal .mtv-rate-ribbons {
+  position: relative;
+  width: 24px;
+  height: 16px;
+  margin-bottom: -7px;
+}
+.mtv-rate-medal .mtv-rate-ribbons i {
+  position: absolute;
+  top: 0;
+  width: 10px;
+  height: 16px;
+  display: block;
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 72%, 0 100%);
+}
+.mtv-rate-medal .mtv-rate-ribbons i.l {
+  left: 1px;
+  transform: rotate(-6deg);
+}
+.mtv-rate-medal .mtv-rate-ribbons i.r {
+  right: 1px;
+  transform: rotate(6deg);
+}
+.mtv-rate-medal .mtv-rate-disc {
+  position: relative;
+  z-index: 2;
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  font-weight: 800;
+  font-size: 11px;
+  line-height: 1;
+  border: 2px solid rgba(255, 255, 255, 0.72);
+}
+.mtv-rate-medal .mtv-rate-stars {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin-bottom: 1px;
+}
+.mtv-rate-medal .mtv-rate-stars .srow {
+  display: flex;
+  gap: 1px;
+}
+.mtv-rate-medal .mtv-rate-stars svg {
+  width: 5.5px;
+  height: 5.5px;
+}
+.mtv-rate-medal.hi .mtv-rate-disc {
+  background: linear-gradient(135deg, var(--rate-hi-a), var(--rate-hi-b));
+  color: var(--rate-hi-ink);
+  box-shadow: 0 0 12px 1px rgba(255, 170, 60, 0.7);
+}
+.mtv-rate-medal.hi .mtv-rate-ribbons i {
+  background: var(--rate-hi-b);
+}
+.mtv-rate-medal.hi .mtv-rate-stars svg {
+  fill: var(--rate-hi-ink);
+}
+.mtv-rate-medal.mid .mtv-rate-disc {
+  background: linear-gradient(135deg, var(--rate-mid-a), var(--rate-mid-b));
+  color: var(--rate-mid-ink);
+}
+.mtv-rate-medal.mid .mtv-rate-ribbons i {
+  background: var(--rate-mid-b);
+}
+.mtv-rate-medal.mid .mtv-rate-stars svg {
+  fill: var(--rate-mid-ink);
+}
+.mtv-rate-medal.lo .mtv-rate-disc {
+  background: linear-gradient(135deg, var(--rate-lo-a), var(--rate-lo-b));
+  color: var(--rate-lo-ink);
+}
+.mtv-rate-medal.lo .mtv-rate-ribbons i {
+  background: var(--rate-lo-b);
+}
+.mtv-rate-medal.lo .mtv-rate-stars svg {
+  fill: var(--rate-lo-ink);
+}
+.group:hover .mtv-rate-medal {
+  transform: scale(1.06);
+}
+
+@media (max-width: 639px) {
+  .mtv-rate-flag,
+  .mtv-rate-medal {
+    right: 3px;
+    transform: scale(0.82);
+    transform-origin: top right;
+  }
+  .group:hover .mtv-rate-medal {
+    transform: scale(0.87);
+  }
+}
+
+/* Custom Select popup entrance animation */
+@keyframes moonSelectPopDown {
+  0% {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@keyframes moonSelectPopUp {
+  0% {
+    opacity: 0;
+    transform: translateY(4px) scale(0.98);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+.moon-select-pop-down {
+  transform-origin: top center;
+  animation: moonSelectPopDown 0.14s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.moon-select-pop-up {
+  transform-origin: bottom center;
+  animation: moonSelectPopUp 0.14s cubic-bezier(0.16, 1, 0.3, 1);
+}

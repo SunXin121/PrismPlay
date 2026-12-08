@@ -1,0 +1,28 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+*.tsbuildinfo
+src-tauri/target/
+src-tauri/gen/schemas/
+src-tauri/resources/mpv/*.so
+src-tauri/resources/mpv/*.so.*
+src-tauri/resources/mpv/*.dylib
+src-tauri/resources/mpv/*.dll
+src-tauri/resources/mpv/.manifest.json
+*.log
+
+# Environment & local DB
+.env
+.env.local
+*.db
+*.db-shm
+*.db-wal
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

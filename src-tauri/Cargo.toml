@@ -1,0 +1,65 @@
+[package]
+name = "prismplay-desktop"
+version = "0.1.0"
+description = "PrismPlay — cross-platform native netdisk & multi-source media player powered by Tauri 2, Rust multi-thread Range proxy, and embedded libmpv"
+authors = ["PrismPlay"]
+edition = "2021"
+
+[lib]
+name = "prismplay_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-notification = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7" }
+futures-util = "0.3"
+bytes = "1"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "gzip", "deflate", "brotli", "socks", "rustls-tls"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+thiserror = "2"
+regex = "1"
+url = "2"
+bs58 = "0.5"
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+lru = "0.12"
+parking_lot = "0.12"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+which = "7"
+rquickjs = { version = "0.15", features = ["array-buffer"] }
+scraper = { version = "0.29", default-features = false, features = ["errors"] }
+quick-xml = "0.42"
+base64 = "0.23"
+sha2 = "0.11"
+sha1 = "0.10"
+md-5 = "0.10"
+hex = "0.4"
+aes = "0.8"
+cbc = { version = "0.1", features = ["std", "alloc"] }
+rand = "0.8"
+rsa = "0.9"
+num-bigint = "0.4"
+encoding_rs = "0.8"
+flate2 = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19"
+gdk = "0.19"
+glib = "0.22"
+webkit2gtk = { version = "3.1", features = ["v2_34"] }
+libc = "0.2"
+libloading = "0.8"
+
+[dev-dependencies]
+tempfile = "3"
