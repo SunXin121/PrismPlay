@@ -38,20 +38,21 @@ jobs:
             IS_PRERELEASE="true"
           fi
 
-          find_release_id() {
+          RELEASE_ID="$(
             gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=50" \
               --jq ".[] | select(.tag_name == \"${TAG}\") | .id" \
-              | head -n 1
-          }
-
-          RELEASE_ID="$(find_release_id || true)"
+              | head -n 1 || true
+          )"
           if [[ -z "$RELEASE_ID" ]]; then
-            FLAGS=(--draft --title "PrismPlay ${TAG}" --generate-notes)
-            if [[ "$IS_PRERELEASE" == "true" ]]; then
-              FLAGS+=(--prerelease)
-            fi
-            gh release create "$TAG" "${FLAGS[@]}"
-            RELEASE_ID="$(find_release_id)"
+            RELEASE_ID="$(
+              gh api -X POST "repos/${GITHUB_REPOSITORY}/releases" \
+                -f tag_name="$TAG" \
+                -f name="PrismPlay ${TAG}" \
+                -F draft=true \
+                -F prerelease="$IS_PRERELEASE" \
+                -F generate_release_notes=true \
+                --jq '.id'
+            )"
           fi
 
           if [[ -z "$RELEASE_ID" ]]; then
@@ -286,7 +287,20 @@ jobs:
               LC_ALL=C sha256sum -- * > SHA256SUMS.txt
               cat SHA256SUMS.txt
             )
-            gh release upload "$TAG_NAME" "${WORK_DIR}/SHA256SUMS.txt" --clobber
+            EXISTING_SUM_ID="$(
+              echo "$ASSETS_JSON" | jq -r '.[] | select(.name == "SHA256SUMS.txt") | .id' | head -n 1
+            )"
+            if [[ -n "$EXISTING_SUM_ID" ]]; then
+              gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${EXISTING_SUM_ID}" >/dev/null
+            fi
+            curl -fsSL \
+              -X POST \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: text/plain; charset=utf-8" \
+              --data-binary "@${WORK_DIR}/SHA256SUMS.txt" \
+              "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?name=SHA256SUMS.txt" \
+              >/dev/null
           else
             echo "::warning::No release assets found to checksum."
           fi
