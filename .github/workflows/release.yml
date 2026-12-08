@@ -18,6 +18,7 @@ jobs:
     name: Create draft release
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: write
     outputs:
@@ -67,7 +68,7 @@ jobs:
   build:
     name: Build (${{ matrix.label }})
     needs: create-release
-    if: always() && (github.event_name == 'workflow_dispatch' || needs.create-release.result == 'success')
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.create-release.result == 'success') }}
     permissions:
       contents: write
     strategy:
@@ -92,6 +93,7 @@ jobs:
             args: ''
 
     runs-on: ${{ matrix.platform }}
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
@@ -121,9 +123,55 @@ jobs:
 
       - name: Install Linux system dependencies
         if: runner.os == 'Linux'
+        timeout-minutes: 10
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
+          set -euo pipefail
+          APT_OPTS=(
+            -o Acquire::ForceIPv4=true
+            -o Acquire::Retries=2
+            -o Acquire::http::Timeout=15
+            -o Acquire::https::Timeout=15
+            -o Dpkg::Options::=--force-confdef
+            -o Dpkg::Options::=--force-confold
+          )
+          rotate_mirrors() {
+            local mirrors="/etc/apt/apt-mirrors.txt"
+            [[ -f "$mirrors" ]] || return 0
+            local tmp
+            tmp="$(mktemp)"
+            awk 'NF { sub(/[ \t]+priority:[0-9]+[ \t]*$/, ""); lines[++n] = $0 }
+              END {
+                if (n > 1) {
+                  for (i = 2; i <= n; i++) printf "%s\tpriority:%d\n", lines[i], i - 1
+                  printf "%s\tpriority:%d\n", lines[1], n
+                }
+              }' "$mirrors" > "$tmp"
+            if [[ -s "$tmp" ]]; then
+              sudo install -m 0644 "$tmp" "$mirrors"
+              echo "Rotated APT mirrors:"
+              cat "$mirrors"
+            fi
+            rm -f "$tmp"
+          }
+          run_apt() {
+            local max_secs="$1"
+            shift
+            for attempt in 1 2 3; do
+              if sudo DEBIAN_FRONTEND=noninteractive timeout --kill-after=15 "$max_secs" \
+                apt-get "${APT_OPTS[@]}" "$@" < /dev/null; then
+                return 0
+              fi
+              if [[ "$attempt" -eq 3 ]]; then
+                return 1
+              fi
+              echo "::warning::apt-get ($1) attempt ${attempt}/3 failed or timed out; retrying..."
+              sudo DEBIAN_FRONTEND=noninteractive timeout 60 dpkg --configure -a < /dev/null || true
+              rotate_mirrors
+              sleep 5
+            done
+          }
+          run_apt 90 update
+          run_apt 180 install -y --no-install-recommends \
             build-essential \
             curl \
             wget \
@@ -138,10 +186,12 @@ jobs:
 
       - name: Install macOS mpv runtime
         if: runner.os == 'macOS'
+        timeout-minutes: 10
         run: HOMEBREW_NO_AUTO_UPDATE=1 brew install mpv
 
       - name: Download Windows libmpv-2.dll
         if: runner.os == 'Windows'
+        timeout-minutes: 10
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -181,6 +231,7 @@ jobs:
           }
 
       - name: Install frontend dependencies
+        timeout-minutes: 10
         run: pnpm install --frozen-lockfile
 
       - name: Sync version from Git tag
@@ -252,6 +303,7 @@ jobs:
     needs: [create-release, build]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:

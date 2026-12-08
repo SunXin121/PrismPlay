@@ -114,8 +114,85 @@ fn tune_linux_allocator() {
     }
 }
 
+/// Merge loopback hosts (`127.0.0.1`, `localhost`, `::1`) into a comma-separated `NO_PROXY`
+/// list so embedded `libmpv` (libcurl / FFmpeg) never forwards PrismPlay's local Axum Range/HLS
+/// proxy traffic (`http://127.0.0.1:<port>/...`) through an external `HTTP_PROXY`/`ALL_PROXY`.
+fn merge_loopback_no_proxy<'a>(sources: impl IntoIterator<Item = &'a str>) -> String {
+    const REQUIRED: [&str; 3] = ["127.0.0.1", "localhost", "::1"];
+    let mut entries: Vec<String> = Vec::new();
+    let has_lower = |needle: &str, list: &[String]| {
+        list.iter().any(|e| {
+            e.eq_ignore_ascii_case(needle)
+                || (needle == "::1" && e.eq_ignore_ascii_case("[::1]"))
+        })
+    };
+
+    for src in sources {
+        for raw in src.split([',', ';']) {
+            let item = raw.trim();
+            if item.is_empty() {
+                continue;
+            }
+            if item == "*" {
+                return "*".to_string();
+            }
+            if !entries.iter().any(|e| e.eq_ignore_ascii_case(item)) {
+                entries.push(item.to_string());
+            }
+        }
+    }
+
+    for host in REQUIRED {
+        if !has_lower(host, &entries) {
+            entries.push(host.to_string());
+        }
+    }
+
+    entries.join(",")
+}
+
+/// Ensure process environment (both OS block and Windows UCRT `getenv` cache) excludes loopback
+/// from HTTP/HTTPS/ALL proxy forwarding. Called single-threaded at the start of `run()`.
+fn ensure_loopback_no_proxy() {
+    let upper = std::env::var("NO_PROXY").ok();
+    #[cfg(unix)]
+    let lower = std::env::var("no_proxy").ok();
+    #[cfg(not(unix))]
+    let lower: Option<String> = None;
+
+    let merged = merge_loopback_no_proxy(
+        upper
+            .as_deref()
+            .into_iter()
+            .chain(lower.as_deref().into_iter()),
+    );
+
+    if upper.as_deref() != Some(merged.as_str()) {
+        std::env::set_var("NO_PROXY", &merged);
+    }
+    #[cfg(unix)]
+    if lower.as_deref() != Some(merged.as_str()) {
+        std::env::set_var("no_proxy", &merged);
+    }
+    #[cfg(windows)]
+    {
+        extern "C" {
+            fn _putenv_s(
+                varname: *const std::ffi::c_char,
+                value_string: *const std::ffi::c_char,
+            ) -> std::ffi::c_int;
+        }
+        if let Ok(val) = std::ffi::CString::new(merged.as_str()) {
+            unsafe {
+                let _ = _putenv_s(b"NO_PROXY\0".as_ptr() as *const std::ffi::c_char, val.as_ptr());
+            }
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    ensure_loopback_no_proxy();
     tune_linux_allocator();
     // Apply before Tauri creates the initial WebView so WebKitNetworkProcess inherits the limit.
     embedded_mpv::configure_webkit_memory_pressure();
@@ -578,4 +655,21 @@ pub fn run() {
         }
         _ => {}
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::merge_loopback_no_proxy;
+
+    #[test]
+    fn merge_loopback_no_proxy_handles_empty_existing_and_wildcard() {
+        assert_eq!(merge_loopback_no_proxy([]), "127.0.0.1,localhost,::1");
+        assert_eq!(merge_loopback_no_proxy(["  , ; "]), "127.0.0.1,localhost,::1");
+        assert_eq!(merge_loopback_no_proxy(["*"]), "*");
+        assert_eq!(merge_loopback_no_proxy(["foo.com, *"]), "*");
+        assert_eq!(
+            merge_loopback_no_proxy(["example.com; LocalHost", "127.*", "[::1]"]),
+            "example.com,LocalHost,127.*,[::1],127.0.0.1"
+        );
+    }
 }

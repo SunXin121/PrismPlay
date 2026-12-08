@@ -266,6 +266,9 @@ impl LibMpv {
             false,
         )?;
 
+        // Restrict volume to standard 0–100% range matching UI slider & `MpvController::set_volume`
+        self.set_opt(handle, "volume-max", "100", false)?;
+
         // Subtitle & OSD defaults (danmaku rendered by display-refresh WebView Canvas)
         self.set_opt(handle, "sub-auto", "fuzzy", false)?;
         self.set_opt(handle, "blend-subtitles", "no", false)?;

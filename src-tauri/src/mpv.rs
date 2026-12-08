@@ -476,6 +476,23 @@ impl MpvController {
             info!("[embedded-mpv] IPC loop ended");
         });
 
+        // Subscribe to libmpv error log lines before `loadfile` so `end-file` failures can surface
+        // the underlying stream/demuxer error instead of only generic `"loading failed"`.
+        let _ = send_json_cmd(&cmd_tx, 0, json!(["request_log_messages", "error"]));
+        let (saved_volume, saved_muted) = {
+            let st = self.state.read();
+            (st.volume.clamp(0.0, 100.0), st.muted)
+        };
+        if (saved_volume - 100.0).abs() > 0.01 {
+            let _ = send_json_cmd(
+                &cmd_tx,
+                self.next_id(),
+                json!(["set_property", "volume", saved_volume]),
+            );
+        }
+        if saved_muted {
+            let _ = send_json_cmd(&cmd_tx, self.next_id(), json!(["set_property", "mute", true]));
+        }
         self.send_loadfile(&cmd_tx, opts)?;
         Ok(())
     }
@@ -585,7 +602,15 @@ impl MpvController {
     }
 
     pub async fn set_volume(&self, volume: f64) -> AppResult<()> {
-        self.send_command(json!(["set_property", "volume", volume.clamp(0.0, 150.0)]))
+        if !volume.is_finite() {
+            return Ok(());
+        }
+        let clamped = volume.clamp(0.0, 100.0);
+        if clamped > 0.0 && self.state.read().muted {
+            self.send_command(json!(["set_property", "mute", false]))
+                .await?;
+        }
+        self.send_command(json!(["set_property", "volume", clamped]))
             .await
     }
 
@@ -810,6 +835,7 @@ async fn run_ipc_loop<R, W>(
     let mut lines = BufReader::new(reader).lines();
     let mut last_emit = Instant::now() - Duration::from_secs(1);
     let mut dovi_state = DoviFilterState::default();
+    let mut last_mpv_error: Option<(bool, String)> = None;
 
     while let Ok(Some(line)) = lines.next_line().await {
         let Ok(v) = serde_json::from_str::<Value>(&line) else {
@@ -829,9 +855,27 @@ async fn run_ipc_loop<R, W>(
         match event {
             "start-file" => {
                 dovi_state.reset_for_new_file(&cmd_tx_self, &dovi_filter_active);
+                last_mpv_error = None;
                 let mut st = state.write();
                 st.video_params.colormatrix = None;
                 st.video_params.dolby_vision_profile = None;
+            }
+            "log-message" => {
+                let prefix = v.get("prefix").and_then(Value::as_str).unwrap_or("mpv");
+                let text = v.get("text").and_then(Value::as_str).unwrap_or("").trim();
+                if !text.is_empty() && prefix != "ytdl_hook" {
+                    let sanitized = sanitize_mpv_log_line(text);
+                    warn!("[embedded-mpv:{prefix}] {sanitized}");
+                    let specific = is_specific_mpv_error(prefix, &sanitized);
+                    let formatted = format!("{prefix}: {sanitized}");
+                    match &last_mpv_error {
+                        None => last_mpv_error = Some((specific, formatted)),
+                        Some((false, _)) if specific => {
+                            last_mpv_error = Some((true, formatted));
+                        }
+                        _ => {}
+                    }
+                }
             }
             "property-change" => {
                 let name = v.get("name").and_then(Value::as_str).unwrap_or("");
@@ -1071,6 +1115,7 @@ async fn run_ipc_loop<R, W>(
                 break;
             }
             "file-loaded" => {
+                last_mpv_error = None;
                 state.write().last_error = None;
                 let subs = std::mem::take(&mut *pending_subtitles.lock());
                 for sub in subs {
@@ -1084,8 +1129,13 @@ async fn run_ipc_loop<R, W>(
                         .get("file_error")
                         .and_then(Value::as_str)
                         .unwrap_or("loading failed");
-                    warn!("[embedded-mpv] end-file error: {detail}");
-                    state.write().last_error = Some(format!("加载视频流失败: {detail}"));
+                    let extra = last_mpv_error.take().map(|(_, msg)| msg);
+                    let full_err = match extra {
+                        Some(msg) if !msg.is_empty() => format!("加载视频流失败: {detail}（{msg}）"),
+                        _ => format!("加载视频流失败: {detail}"),
+                    };
+                    warn!("[embedded-mpv] end-file error: {full_err}");
+                    state.write().last_error = Some(full_err);
                     emit_now = true;
                 }
             }
@@ -1263,6 +1313,47 @@ pub fn build_loadfile_options(opts: &PlayLaunchOptions) -> serde_json::Map<Strin
     load_opts
 }
 
+fn is_specific_mpv_error(prefix: &str, text: &str) -> bool {
+    !(prefix == "stream" && text.starts_with("Failed to open "))
+        && !(prefix == "lavf" && text.starts_with("avformat_open_input() failed"))
+}
+
+/// Strip query strings and fragments from any HTTP(S) URLs embedded in a libmpv log line so
+/// local proxy auth tokens or signed upstream URLs are not exposed in logs or UI error messages.
+fn sanitize_mpv_log_line(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw.trim();
+    while let Some(pos) = rest.find("http://").or_else(|| rest.find("https://")) {
+        let pos = match (rest.find("http://"), rest.find("https://")) {
+            (Some(a), Some(b)) => a.min(b),
+            (Some(a), None) => a,
+            (None, Some(b)) => b,
+            (None, None) => pos,
+        };
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos..];
+        let url_end = after
+            .find(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | ')' | ']' | '>' | ','))
+            .unwrap_or(after.len());
+        let mut url_part = &after[..url_end];
+        let mut suffix_start = url_end;
+        if let Some(stripped) = url_part.strip_suffix('.') {
+            url_part = stripped;
+            suffix_start = url_end - 1;
+        }
+        let clean_end = url_part.find(['?', '#']).unwrap_or(url_part.len());
+        out.push_str(&url_part[..clean_end]);
+        rest = &after[suffix_start..];
+    }
+    out.push_str(rest);
+    let compact: String = out.chars().take(200).collect();
+    if out.chars().count() > 200 {
+        format!("{compact}...")
+    } else {
+        compact
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1421,5 +1512,23 @@ mod tests {
         st.reset_for_new_file(&tx, &flag);
         assert!(!st.attempted);
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn sanitizes_mpv_log_urls_without_leaking_tokens() {
+        assert_eq!(
+            sanitize_mpv_log_line(
+                "Failed to open http://127.0.0.1:54321/proxy/vod/m3u8?url=https%3A%2F%2Fa&token=secret."
+            ),
+            "Failed to open http://127.0.0.1:54321/proxy/vod/m3u8."
+        );
+        assert_eq!(
+            sanitize_mpv_log_line(
+                "Error loading 'https://cdn.example.com/a.ts?auth=xyz#frag' and http://127.0.0.1:80/s?t=1"
+            ),
+            "Error loading 'https://cdn.example.com/a.ts' and http://127.0.0.1:80/s"
+        );
+        assert!(!is_specific_mpv_error("stream", "Failed to open http://127.0.0.1/x."));
+        assert!(is_specific_mpv_error("curl", "HTTP error 502"));
     }
 }

@@ -26,6 +26,7 @@ import {
   SkipForward,
   SlidersHorizontal,
   Subtitles,
+  Volume1,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -91,6 +92,8 @@ function formatDanmakuSpeedLabel(durationSec: number): string {
   if (durationSec <= 16.5) return `较慢 (${durationSec.toFixed(1)}s)`;
   return `慢 (${durationSec.toFixed(1)}s)`;
 }
+
+const MAX_VOLUME = 100;
 
 interface EmbeddedPlayerOverlayProps {
   title: string;
@@ -203,6 +206,14 @@ export const EmbeddedPlayerOverlay: React.FC<EmbeddedPlayerOverlayProps> = ({
   const [hoverSeek, setHoverSeek] = useState<{ ratio: number; sec: number } | null>(null);
   const [hoverThumb, setHoverThumb] = useState<string | null>(null);
   const [draggingSeek, setDraggingSeek] = useState(false);
+  const volumeBarRef = useRef<HTMLDivElement | null>(null);
+  const volumeTrackRef = useRef<HTMLDivElement | null>(null);
+  const lastNonZeroVolRef = useRef<number>(100);
+  const lastSentVolRef = useRef<number | null>(null);
+  const volReleaseTimerRef = useRef<number | null>(null);
+  const [volumeDraft, setVolumeDraft] = useState<number | null>(null);
+  const [draggingVolume, setDraggingVolume] = useState(false);
+  const draggingVolumeRef = useRef(false);
   const [osdText, setOsdText] = useState<string | null>(null);
   const [dmToastText, setDmToastText] = useState<string | null>(null);
   const [longPressBoost, setLongPressBoost] = useState(false);
@@ -545,25 +556,77 @@ export const EmbeddedPlayerOverlay: React.FC<EmbeddedPlayerOverlayProps> = ({
     };
   }, [setVideoCutout]);
 
+  // Track last audible volume and clear local drag draft once mpv state catches up
+  useEffect(() => {
+    if (mpvState.volume > 0) {
+      lastNonZeroVolRef.current = Math.min(MAX_VOLUME, Math.round(mpvState.volume));
+    }
+    if (!draggingVolume && volumeDraft !== null) {
+      const actual = mpvState.muted ? 0 : Math.round(mpvState.volume);
+      if (actual === volumeDraft) {
+        if (volReleaseTimerRef.current) {
+          window.clearTimeout(volReleaseTimerRef.current);
+          volReleaseTimerRef.current = null;
+        }
+        setVolumeDraft(null);
+      }
+    }
+  }, [mpvState.volume, mpvState.muted, draggingVolume, volumeDraft]);
+
+  useEffect(() => {
+    return () => {
+      if (volReleaseTimerRef.current) window.clearTimeout(volReleaseTimerRef.current);
+    };
+  }, []);
+
   // Auto-hide controls while playing
   const bumpControls = useCallback(() => {
     setControlsVisible(true);
     if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
-    if (isCurrentMpv && !mpvState.paused && !popover && !draggingSeek) {
+    if (isCurrentMpv && !mpvState.paused && !popover && !draggingSeek && !draggingVolume) {
       hideTimerRef.current = window.setTimeout(() => {
         setControlsVisible(false);
       }, 2800);
     }
-  }, [isCurrentMpv, mpvState.paused, popover, draggingSeek]);
+  }, [isCurrentMpv, mpvState.paused, popover, draggingSeek, draggingVolume]);
 
   useEffect(() => {
-    if (isPaused || popover || draggingSeek || launching || errorMessage) {
+    if (isPaused || popover || draggingSeek || draggingVolume || launching || errorMessage) {
       if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
       setControlsVisible(true);
     } else {
       bumpControls();
     }
-  }, [isPaused, popover, draggingSeek, launching, errorMessage, bumpControls]);
+  }, [isPaused, popover, draggingSeek, draggingVolume, launching, errorMessage, bumpControls]);
+
+  const scheduleVolumeDraftClear = useCallback(() => {
+    if (volReleaseTimerRef.current) window.clearTimeout(volReleaseTimerRef.current);
+    volReleaseTimerRef.current = window.setTimeout(() => {
+      volReleaseTimerRef.current = null;
+      setVolumeDraft(null);
+    }, 220);
+  }, []);
+
+  const handleToggleMute = useCallback(() => {
+    if (!isCurrentMpv) return;
+    const isEffectivelyMuted = mpvState.muted || mpvState.volume <= 0;
+    if (isEffectivelyMuted && mpvState.volume <= 0) {
+      const restore = lastNonZeroVolRef.current > 0 ? lastNonZeroVolRef.current : 100;
+      setVolumeDraft(restore);
+      lastSentVolRef.current = restore;
+      scheduleVolumeDraftClear();
+      void api.mpvSetVolume(restore);
+      showOsd(`音量 ${restore}%`);
+      return;
+    }
+    if (volReleaseTimerRef.current) {
+      window.clearTimeout(volReleaseTimerRef.current);
+      volReleaseTimerRef.current = null;
+    }
+    setVolumeDraft(null);
+    void api.mpvToggleMute();
+    showOsd(mpvState.muted ? `音量 ${Math.round(mpvState.volume)}%` : '已静音');
+  }, [isCurrentMpv, mpvState.muted, mpvState.volume, scheduleVolumeDraftClear, showOsd]);
 
   // Keyboard shortcuts (ArtPlayer / MoonTVPlus style)
   useEffect(() => {
@@ -619,7 +682,7 @@ export const EmbeddedPlayerOverlay: React.FC<EmbeddedPlayerOverlayProps> = ({
           e.preventDefault();
           bumpControls();
           {
-            const next = Math.min(150, Math.round(mpvState.volume) + 5);
+            const next = Math.min(MAX_VOLUME, Math.round(mpvState.volume) + 5);
             void api.mpvSetVolume(next);
             showOsd(`音量 ${next}%`);
           }
@@ -639,8 +702,7 @@ export const EmbeddedPlayerOverlay: React.FC<EmbeddedPlayerOverlayProps> = ({
           if (!isCurrentMpv) return;
           e.preventDefault();
           bumpControls();
-          void api.mpvToggleMute();
-          showOsd(mpvState.muted ? '取消静音' : '已静音');
+          handleToggleMute();
           break;
         case 'd':
         case 'D':
@@ -704,6 +766,7 @@ export const EmbeddedPlayerOverlay: React.FC<EmbeddedPlayerOverlayProps> = ({
   }, [
     bumpControls,
     danmakuInfo,
+    handleToggleMute,
     hasNext,
     hasPrev,
     isCurrentMpv,
@@ -866,6 +929,89 @@ export const EmbeddedPlayerOverlay: React.FC<EmbeddedPlayerOverlayProps> = ({
     void api.mpvSeek(target, false);
   };
 
+  // Volume bar pointer helpers (matches seek bar pointer-capture drag without native range jitter)
+  const calcVolumeFromClientX = (clientX: number) => {
+    const track = volumeTrackRef.current ?? volumeBarRef.current;
+    if (!track) return 0;
+    const rect = track.getBoundingClientRect();
+    const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / Math.max(1, rect.width)));
+    return Math.round(ratio * MAX_VOLUME);
+  };
+
+  const commitVolume = (nextVol: number, force = false) => {
+    const clamped = Math.min(MAX_VOLUME, Math.max(0, Math.round(nextVol)));
+    setVolumeDraft(clamped);
+    if (clamped > 0) {
+      lastNonZeroVolRef.current = clamped;
+    }
+    if (force || lastSentVolRef.current !== clamped) {
+      lastSentVolRef.current = clamped;
+      void api.mpvSetVolume(clamped);
+    }
+    showOsd(clamped === 0 ? '音量 0%' : `音量 ${clamped}%`);
+  };
+
+  const handleVolumePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || !isCurrentMpv) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (volReleaseTimerRef.current) {
+      window.clearTimeout(volReleaseTimerRef.current);
+      volReleaseTimerRef.current = null;
+    }
+    e.currentTarget.setPointerCapture(e.pointerId);
+    draggingVolumeRef.current = true;
+    setDraggingVolume(true);
+    bumpControls();
+    commitVolume(calcVolumeFromClientX(e.clientX), true);
+  };
+
+  const handleVolumePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!draggingVolumeRef.current || !isCurrentMpv) return;
+    e.stopPropagation();
+    commitVolume(calcVolumeFromClientX(e.clientX));
+  };
+
+  const handleVolumePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!draggingVolumeRef.current) return;
+    e.stopPropagation();
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    commitVolume(calcVolumeFromClientX(e.clientX), true);
+    draggingVolumeRef.current = false;
+    setDraggingVolume(false);
+    scheduleVolumeDraftClear();
+    e.currentTarget.blur();
+  };
+
+  const handleVolumePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!draggingVolumeRef.current) return;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    draggingVolumeRef.current = false;
+    setDraggingVolume(false);
+    scheduleVolumeDraftClear();
+    e.currentTarget.blur();
+  };
+
+  const handleVolumeKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!isCurrentMpv) return;
+    const base = volumeDraft ?? (mpvState.muted ? 0 : Math.round(mpvState.volume));
+    let next: number | null = null;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') next = base + 5;
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') next = base - 5;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = MAX_VOLUME;
+    if (next === null) return;
+    e.preventDefault();
+    e.stopPropagation();
+    bumpControls();
+    commitVolume(next, true);
+    scheduleVolumeDraftClear();
+  };
+
   const handleStageClick = () => {
     if (longPressActiveRef.current) {
       endLongPressSpeed();
@@ -903,7 +1049,7 @@ export const EmbeddedPlayerOverlay: React.FC<EmbeddedPlayerOverlayProps> = ({
     if (!isImmersive || !isCurrentMpv) return;
     e.preventDefault();
     const delta = e.deltaY < 0 ? 5 : -5;
-    const next = Math.min(150, Math.max(0, Math.round(mpvState.volume) + delta));
+    const next = Math.min(MAX_VOLUME, Math.max(0, Math.round(mpvState.volume) + delta));
     void api.mpvSetVolume(next);
     showOsd(`音量 ${next}%`);
     bumpControls();
@@ -952,7 +1098,7 @@ export const EmbeddedPlayerOverlay: React.FC<EmbeddedPlayerOverlayProps> = ({
       onMouseMove={bumpControls}
       onMouseLeave={() => {
         setHoverSeek(null);
-        if (!isPaused && !popover && !draggingSeek) {
+        if (!isPaused && !popover && !draggingSeek && !draggingVolume) {
           setControlsVisible(false);
         }
       }}
@@ -1328,34 +1474,86 @@ export const EmbeddedPlayerOverlay: React.FC<EmbeddedPlayerOverlayProps> = ({
             )}
 
             {/* Volume */}
-            <div className="group/vol flex items-center gap-1">
-              <button
-                type="button"
-                disabled={!isCurrentMpv}
-                onClick={() => void api.mpvToggleMute()}
-                title="静音 (M)"
-                className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-white/15 disabled:opacity-40 transition-colors"
-              >
-                {mpvState.muted || mpvState.volume <= 0 ? (
-                  <VolumeX className="w-4 h-4 text-rose-400" />
-                ) : (
-                  <Volume2 className="w-4 h-4" />
-                )}
-              </button>
-              <div className="hidden sm:flex items-center w-16 group-hover/vol:w-20 transition-all duration-200">
-                <input
-                  type="range"
-                  min={0}
-                  max={150}
-                  step={5}
-                  disabled={!isCurrentMpv}
-                  value={mpvState.muted ? 0 : Math.round(mpvState.volume)}
-                  onChange={(e) => void api.mpvSetVolume(Number(e.target.value))}
-                  className="w-full prism-slider"
-                  title={`音量 ${Math.round(mpvState.volume)}%`}
-                />
-              </div>
-            </div>
+            {(() => {
+              const displayVolume =
+                volumeDraft ??
+                (mpvState.muted
+                  ? 0
+                  : Math.min(MAX_VOLUME, Math.max(0, Math.round(mpvState.volume))));
+              const volumePct = (displayVolume / MAX_VOLUME) * 100;
+              return (
+                <div className="group/vol flex items-center gap-0.5 flex-shrink-0">
+                  <button
+                    type="button"
+                    disabled={!isCurrentMpv}
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      handleToggleMute();
+                    }}
+                    title={displayVolume <= 0 ? '取消静音 (M)' : `静音 · 当前 ${displayVolume}% (M)`}
+                    className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-white/15 disabled:opacity-40 transition-colors"
+                  >
+                    {displayVolume <= 0 ? (
+                      <VolumeX className="w-4 h-4 text-rose-400" />
+                    ) : displayVolume < 50 ? (
+                      <Volume1 className="w-4 h-4" />
+                    ) : (
+                      <Volume2 className="w-4 h-4" />
+                    )}
+                  </button>
+                  <div
+                    ref={volumeBarRef}
+                    role="slider"
+                    tabIndex={isCurrentMpv ? 0 : -1}
+                    aria-label="音量"
+                    aria-valuemin={0}
+                    aria-valuemax={MAX_VOLUME}
+                    aria-valuenow={displayVolume}
+                    aria-valuetext={`${displayVolume}%`}
+                    aria-disabled={!isCurrentMpv}
+                    onPointerDown={handleVolumePointerDown}
+                    onPointerMove={handleVolumePointerMove}
+                    onPointerUp={handleVolumePointerUp}
+                    onPointerCancel={handleVolumePointerCancel}
+                    onKeyDown={handleVolumeKeyDown}
+                    className={`hidden sm:flex relative w-24 h-8 px-1.5 items-center rounded-md outline-none focus-visible:ring-1 focus-visible:ring-brand-400 touch-none ${
+                      isCurrentMpv ? 'cursor-pointer' : 'cursor-default opacity-40'
+                    }`}
+                  >
+                    <div
+                      ref={volumeTrackRef}
+                      className="relative w-full h-1 group-hover/vol:h-1.5 rounded-full bg-white/25 transition-[height] duration-150"
+                    >
+                      {/* Filled active track */}
+                      <div
+                        className="absolute inset-y-0 left-0 rounded-full bg-brand-500"
+                        style={{ width: `${volumePct}%` }}
+                      />
+                      {/* Thumb */}
+                      <div
+                        className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3 h-3 rounded-full bg-white shadow-[0_0_6px_rgb(var(--brand-500)/0.85)] ring-2 ring-brand-500 transition-transform duration-100 pointer-events-none ${
+                          draggingVolume
+                            ? 'scale-125'
+                            : 'scale-100 group-hover/vol:scale-110'
+                        }`}
+                        style={{ left: `${volumePct}%` }}
+                      />
+                      {/* Live percentage tooltip on hover or drag */}
+                      <div
+                        className={`absolute bottom-3.5 z-40 -translate-x-1/2 px-1.5 py-0.5 rounded bg-black/85 border border-white/15 text-[10px] font-mono tabular-nums text-white shadow-lg pointer-events-none whitespace-nowrap transition-opacity duration-100 ${
+                          draggingVolume
+                            ? 'opacity-100'
+                            : 'opacity-0 group-hover/vol:opacity-100'
+                        }`}
+                        style={{ left: `${Math.min(92, Math.max(8, volumePct))}%` }}
+                      >
+                        {displayVolume}%
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* Time */}
             <span className="ml-1 text-[11px] sm:text-xs font-mono tabular-nums text-white/90 whitespace-nowrap">

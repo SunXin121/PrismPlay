@@ -1373,7 +1373,7 @@ impl EmbeddedMpvHost {
         let init_rect = *self.viewport.lock();
         self.window
             .run_on_main_thread(move || {
-                let res = unsafe {
+                let res: Result<isize, String> = (|| unsafe {
                     let main_hwnd = HWND(main_hwnd_raw as *mut c_void);
                     let webview_hwnd = HWND(wv_raw as *mut c_void);
                     let mut rc = RECT::default();
@@ -1387,7 +1387,7 @@ impl EmbeddedMpvHost {
                         sync_wid_child_hwnd(main_hwnd, child, webview_hwnd, init_rect);
                     }
                     Ok(child.0 as isize)
-                };
+                })();
                 let _ = tx.send(res);
             })
             .map_err(|e| AppError::msg(format!("派发 Win32 主线程任务失败: {e}")))?;
@@ -1406,35 +1406,37 @@ impl EmbeddedMpvHost {
         main_hwnd_raw: isize,
         ipc_path: &str,
     ) -> Result<EmbeddedInstance, (String, bool)> {
-        let handle = unsafe { (lib.mpv_create)() };
-        if handle.is_null() {
-            return Err(("mpv_create() 返回空指针".into(), false));
-        }
-
-        let init_res: AppResult<()> = (|| {
-            lib.set_opt(handle, "vo", "libmpv", true)?;
-            lib.set_opt(handle, "hwdec", "d3d11va,auto-safe", false)?;
-            lib.set_opt(handle, "gpu-hwdec-interop", "auto", false)?;
-            lib.apply_common_options(handle, ipc_path)?;
-
-            let rc = unsafe { (lib.mpv_initialize)(handle) };
-            if rc < 0 {
-                return Err(AppError::msg(format!(
-                    "mpv_initialize 失败: {}",
-                    lib.err_str(rc)
-                )));
+        let handle_addr = {
+            let handle = unsafe { (lib.mpv_create)() };
+            if handle.is_null() {
+                return Err(("mpv_create() 返回空指针".into(), false));
             }
-            Ok(())
-        })();
 
-        if let Err(e) = init_res {
-            unsafe {
-                (lib.mpv_terminate_destroy)(handle);
+            let init_res: AppResult<()> = (|| {
+                lib.set_opt(handle, "vo", "libmpv", true)?;
+                lib.set_opt(handle, "hwdec", "d3d11va,auto-safe", false)?;
+                lib.set_opt(handle, "gpu-hwdec-interop", "auto", false)?;
+                lib.apply_common_options(handle, ipc_path)?;
+
+                let rc = unsafe { (lib.mpv_initialize)(handle) };
+                if rc < 0 {
+                    return Err(AppError::msg(format!(
+                        "mpv_initialize 失败: {}",
+                        lib.err_str(rc)
+                    )));
+                }
+                Ok(())
+            })();
+
+            if let Err(e) = init_res {
+                unsafe {
+                    (lib.mpv_terminate_destroy)(handle);
+                }
+                return Err((e.to_string(), false));
             }
-            return Err((e.to_string(), false));
-        }
 
-        let handle_addr = handle as usize;
+            handle as usize
+        };
         let mut target_hwnd_raw = main_hwnd_raw;
         let mut dcomp_child_hwnd_raw: isize = 0;
 
