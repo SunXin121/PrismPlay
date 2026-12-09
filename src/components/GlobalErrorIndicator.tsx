@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, X } from 'lucide-react';
 import { triggerGlobalError } from '@/lib/router';
+import { Z_LAYERS } from '@/lib/zIndex';
 
 interface ErrorBannerState {
   id: string;
@@ -123,7 +124,7 @@ export const GlobalErrorIndicator: React.FC = () => {
       role="alert"
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
-      className="fixed top-4 right-4 z-[2000] max-w-[420px] min-w-[280px] px-2 sm:px-0"
+      className={`fixed top-4 right-4 ${Z_LAYERS.TOAST} max-w-[420px] min-w-[280px] px-2 sm:px-0`}
     >
       <div
         className={`flex items-start gap-2.5 px-4 py-3 rounded-xl text-white shadow-2xl border border-red-300/30 backdrop-blur-md transition-all duration-250 ${

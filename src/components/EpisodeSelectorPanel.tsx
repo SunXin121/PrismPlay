@@ -19,6 +19,7 @@ import { SourceSwitchPanel } from '@/components/SourceSwitchPanel';
 import { isEpisodeHiddenByFilter } from '@/lib/episodeUtils';
 import { formatBytes } from '@/lib/format';
 import { getActiveEpisodes } from '@/lib/session';
+import { Z_LAYERS } from '@/lib/zIndex';
 import type {
   DanmakuLoadedInfo,
   EpisodeFilterConfig,
@@ -672,7 +673,7 @@ const EpisodeSelectorPanelInner: React.FC<EpisodeSelectorPanelProps> = ({
           ref={popupRef}
           onClick={(e) => e.stopPropagation()}
           style={{ top: namePopup.top, left: namePopup.left }}
-          className="fixed z-[900] w-64 p-2.5 rounded-xl bg-gray-900/95 text-white text-xs shadow-2xl border border-white/15 backdrop-blur-md space-y-1"
+          className={`fixed ${Z_LAYERS.TOOLTIP} w-64 p-2.5 rounded-xl bg-gray-900/95 text-white text-xs shadow-2xl border border-white/15 backdrop-blur-md space-y-1`}
         >
           <div className="font-medium break-all leading-snug">{namePopup.ep.name}</div>
           {namePopup.ep.url && (

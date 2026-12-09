@@ -1267,7 +1267,8 @@ pub fn parse_top250_html(html: &str) -> Vec<DoubanItem> {
     let img_sel = Selector::parse("img").unwrap();
     let rate_sel = Selector::parse("span.rating_num").unwrap();
     let bd_sel = Selector::parse("div.bd p").unwrap();
-    let id_re = Regex::new(r"/subject/(\d+)").unwrap();
+    static ID_RE: OnceLock<Regex> = OnceLock::new();
+    let id_re = ID_RE.get_or_init(|| Regex::new(r"/subject/(\d+)").unwrap());
 
     let mut out = Vec::new();
     for el in doc.select(&item_sel) {
@@ -1629,7 +1630,8 @@ pub fn parse_recommendations_html(html: &str) -> Vec<DoubanRecommendationItem> {
     let img_sel = Selector::parse("img").unwrap();
     let title_sel = Selector::parse("dd a").unwrap();
     let rate_sel = Selector::parse("dd .subject-rate").unwrap();
-    let id_re = Regex::new(r"subject/(\d+)").unwrap();
+    static ID_RE: OnceLock<Regex> = OnceLock::new();
+    let id_re = ID_RE.get_or_init(|| Regex::new(r"subject/(\d+)").unwrap());
 
     let mut out = Vec::new();
     for dl in doc.select(&dl_sel) {
@@ -1760,8 +1762,11 @@ pub fn parse_comments_html(
     let short_sel = Selector::parse(".short").unwrap();
     let time_sel = Selector::parse(".comment-info .comment-time").unwrap();
     let votes_sel = Selector::parse(".votes.vote-count, .votes").unwrap();
-    let star_re = Regex::new(r"allstar(\d)0").unwrap();
-    let total_re = Regex::new(r"(?:全部\s*(\d+)\s*条|看过\s*\((\d+)\))").unwrap();
+    static STAR_RE: OnceLock<Regex> = OnceLock::new();
+    static TOTAL_RE: OnceLock<Regex> = OnceLock::new();
+    let star_re = STAR_RE.get_or_init(|| Regex::new(r"allstar(\d)0").unwrap());
+    let total_re =
+        TOTAL_RE.get_or_init(|| Regex::new(r"(?:全部\s*(\d+)\s*条|看过\s*\((\d+)\))").unwrap());
 
     let mut comments = Vec::new();
     for el in doc.select(&item_sel) {

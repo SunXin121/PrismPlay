@@ -120,8 +120,8 @@ pub struct M3u8Variant {
 pub fn parse_master_m3u8_variants(content: &str, base_url: Option<&str>) -> Vec<M3u8Variant> {
     static RE_BW: OnceLock<Regex> = OnceLock::new();
     static RE_RES: OnceLock<Regex> = OnceLock::new();
-    let re_bw = RE_BW.get_or_init(|| Regex::new(r"BANDWIDTH=(\d+)").unwrap());
-    let re_res = RE_RES.get_or_init(|| Regex::new(r"RESOLUTION=(\d+)x(\d+)").unwrap());
+    let re_bw = RE_BW.get_or_init(|| Regex::new(r"(?i)(?:^|,)BANDWIDTH=(\d+)").unwrap());
+    let re_res = RE_RES.get_or_init(|| Regex::new(r"(?i)RESOLUTION=(\d+)x(\d+)").unwrap());
 
     let mut variants = Vec::new();
     let mut pending_inf: Option<(Option<u64>, Option<u32>, Option<u32>)> = None;
@@ -202,8 +202,12 @@ mod tests {
     #[test]
     fn parses_master_variants_sorted_by_resolution_then_bandwidth() {
         let m3u8 = "#EXTM3U\n\
-            #EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=1280x720\n720p.m3u8\n\
-            #EXT-X-STREAM-INF:BANDWIDTH=4500000,RESOLUTION=1920x1080\nsub/1080p.m3u8\n";
+            #EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=900000,BANDWIDTH=1500000,RESOLUTION=1280x720\n720p.m3u8\n\
+            #EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=3000000,BANDWIDTH=4500000,RESOLUTION=1920x1080\nsub/1080p.m3u8\n";
+        let variants = parse_master_m3u8_variants(m3u8, Some("https://cdn.test/live/master.m3u8"));
+        assert_eq!(variants.len(), 2);
+        assert_eq!(variants[0].bandwidth, Some(4_500_000));
+        assert_eq!(variants[0].height, Some(1080));
         let best = pick_best_master_m3u8_variant(m3u8, "https://cdn.test/live/master.m3u8");
         assert_eq!(best.as_deref(), Some("https://cdn.test/live/sub/1080p.m3u8"));
     }

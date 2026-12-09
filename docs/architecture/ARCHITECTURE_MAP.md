@@ -19,40 +19,50 @@
 
 ---
 
-## 2. Layered Dependency Architecture
+## 2. Layered Dependency Architecture & Module Dependency Graph
 
 Strict unidirectional dependency flow (`Upper Layer -> Lower Layer`; zero upward or lateral circular dependencies):
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────┐
-│ F4: Pages & Feature Views (src/pages/*)                                 │
+│ F6: App Shell & Lazy Route Entry (src/{main,App}.tsx)                   │
+├─────────────────────────────────────────────────────────────────────────┤
+│ F5: Pages & Feature Views (src/pages/*)                                 │
 │     Compose domain components & hooks; zero raw @tauri-apps/* or SQL    │
 ├─────────────────────────────────────────────────────────────────────────┤
-│ F3: Domain & UI Components (src/components/*)                           │
+│ F4: Domain & UI Components (src/components/*)                           │
 │     Canonical <Modal>, <Drawer>, <Select>, <BatchActionBar>, Player UI  │
 ├─────────────────────────────────────────────────────────────────────────┤
-│ F2: State Stores & Domain Hooks (src/store/*, src/hooks/*)              │
-│     Scoped Contexts (Toast, Telemetry, Viewport, Downloads, App) + Hooks│
+│ F3: Domain Hooks (src/hooks/{useImmersivePlayer,useBatchSelection})     │
 ├─────────────────────────────────────────────────────────────────────────┤
-│ F1: Contracts, Pure Domain Libs & Tauri Adapters (src/types/*, src/lib/*)│
+│ F2: Scoped State Stores (src/store/{toast,telemetry,viewport,download,  │
+│     app}Store.tsx)                                                      │
+├─────────────────────────────────────────────────────────────────────────┤
+│ F1: Pure Domain Libs & Tauri Adapters (src/lib/*)                       │
 │     api.ts (sole invoke boundary), tauri.ts (sole event/dialog/window), │
 │     storageKeys.ts + localSettings.ts (sole localStorage boundary)      │
+├─────────────────────────────────────────────────────────────────────────┤
+│ F0: Domain Contracts (src/types/{settings,sources,netdisk,media,        │
+│     discover,live,download,system,router,index}.ts) — zero cycles       │
 └───────────────────────────────────┬─────────────────────────────────────┘
                                     │ Tauri v2 Typed IPC (Commands & Events)
 ┌───────────────────────────────────▼─────────────────────────────────────┐
-│ B4: Application State & IPC Command Layer (state.rs, commands/*)        │
+│ B4: Application State & IPC Command Layer (lib.rs, state.rs,            │
+│     commands.rs, {source,netdisk,live,discover,player,system}_commands) │
 │     Thin validation/wiring over deep domain services; 1:1 with api.ts   │
 ├─────────────────────────────────────────────────────────────────────────┤
-│ B3: Domain Services (proxy/, mpv, embedded_mpv/, netdisk/, quark,       │
-│     cms/, script_engine/, tvbox/, danmaku/, downloader/, iptv/,         │
-│     web_live, douban/, tmdb, anime_schedule/, scheduler, migration...)  │
+│ B3: Domain Services (playback, proxy, mpv, embedded_mpv/*, netdisk,     │
+│     quark, pancheck, pansou, cms, ad_filter, script_engine, tvbox,      │
+│     danmaku, subtitle, downloader, iptv, web_live, douban, tmdb,        │
+│     anime_schedule, search_stream, speed_test, update_checker,          │
+│     notifications, scheduler, migration, shader, version)               │
 ├─────────────────────────────────────────────────────────────────────────┤
-│ B2: Domain Models & Persistence (models/*, db/*)                        │
-│     AppSettings Single Source of Truth, transactional SQLite WAL repos  │
+│ B2: Domain Models & Persistence (models.rs, db.rs)                      │
+│     AppSettings Single Source of Truth, ReentrantMutex SQLite Savepoints│
 ├─────────────────────────────────────────────────────────────────────────┤
-│ B1: Foundation & Security Infrastructure (error, ssrf, http_client,     │
-│     media_util, filename, m3u8)                                         │
-│     Canonical AppError, SSRF/header guards, HTTP client builders, codecs│
+│ B1: Foundation & Security Infrastructure (error.rs, ssrf.rs,            │
+│     http_client.rs, media_util.rs, filename.rs, m3u8.rs)                │
+│     Canonical AppError, SSRF/redirect/header guards, codecs, M3U8 parser│
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -94,16 +104,41 @@ Strict unidirectional dependency flow (`Upper Layer -> Lower Layer`; zero upward
 
 ---
 
-## 5. Automated Architectural Enforcement
+## 5. Duplicate Implementation Resolution Ledger (重复实现治理清单)
+
+| Domain / Capability | Historical Parallel / Duplicate Implementations | Canonical Converged Implementation | Deleted / Retired Artifacts |
+|---|---|---|---|
+| User Settings & Preferences | SQLite `AppSettings` + disconnected 47-key `localSettings.ts` shadow store | `AppSettings` SSoT + bidirectional MoonTVPlus mapper (`src/lib/localSettings.ts`) + `src/lib/settingsDefaults.ts` | Disconnected `localStorage` shadow mutations & conflicting defaults |
+| Custom Categories | `AppSettings.custom_categories` + `global_kv["sources:custom_categories"]` | `AppSettings.custom_categories` (one-time auto-migration & KV purge in `db.rs`) | Split-brain `KV_CUSTOM_CATEGORIES` runtime reads |
+| NetDisk Play Sessions | Quark `QuarkSessionInfo` (`sessionCache`) + 6-provider `UnifiedPlaySession` (`unifiedSessionCache`) | `UnifiedPlaySession` across all 7 NetDisk providers (`quark_*_unified` + `netdisk_*`) | `sessionCache`, `quarkSessionToUnified`, TS `QuarkSessionInfo`/`QuarkShareFile`, `quark_open_share`/`quark_get_session` IPC |
+| Backend Media Launch | 4 duplicated proxy-wrap + cache-clear + `mpv.launch_or_load` blocks across `commands`, `netdisk_commands`, `live_commands` | `playback::launch_media_on_mpv` (`src-tauri/src/playback.rs`) | 4 inline playback setup copies |
+| HTTP Clients, UAs & Headers | 22 ad-hoc `Client::builder()` sites, 14+ drifted UA strings, 3 `MediaHttpHeaders -> HeaderMap` converters | `src-tauri/src/http_client.rs` (`BoundedProxyClientCache`, `ssrf_redirect_policy`, `build_sanitized_headers`) | Unbounded proxy `HashMap<String, Client>` caches, 3 duplicate header converters, `.danger_accept_invalid_certs(true)` |
+| Crypto, Time & Safe JSON | Duplicated MD5/SHA256/AES/Base58/timestamp helpers & regex big-integer patching across 8 Rust modules | `src-tauri/src/media_util.rs` (including state-machine `quote_unsafe_json_integers`) | Ad-hoc crypto/time helpers & fragile integer regex |
+| M3U8 Attribute & Master Parsing | 20,000-regex `#EXTINF` loops in `iptv.rs` & `downloader.rs` + duplicate `parse_m3u8_variants` in `speed_test.rs` | `src-tauri/src/m3u8.rs` (`extract_m3u_attr`, `parse_master_m3u8_variants`, `looks_like_m3u8_url`) | `speed_test::M3u8Variant`, `speed_test::parse_m3u8_variants`, hot-loop `#EXTINF` regexes |
+| Subtitle & Episode Parsing | Divergent extension lists across `filename.rs`, `subtitle.rs`, `externalPlayers.ts` | Canonical 13-format subtitle & `[1122]` 4-digit episode registry in `filename.rs` + `src/lib/episodeUtils.ts` | Misnamed `src/lib/externalPlayers.ts` & divergent extension arrays |
+| Danmaku Processing & Match | Duplicated filter/Trad->Simp/downsampling in `danmaku.rs` + duplicated 3-stage match in `PlayPage` & `DanmakuPanel` | Unified `prepare_comments` (`danmaku.rs`) + `autoMatchAndLoadDanmaku` (`src/lib/danmakuService.ts`) | Unused `.ass` temp disk writes during Canvas playback & duplicate match pipelines |
+| Episode URL Resolution | Duplicated 4-branch CMS/Script/TVBox/NetDisk URL resolvers in `PlayPage` & `DownloadEpisodeSelector` | `resolvePlaySessionEpisode` (`src/lib/episodeResolver.ts`, preserving custom HTTP headers) | Inline episode resolution branches |
+| Player Chrome & History | Duplicated fullscreen/shortcuts/12s history autosave across `PlayPage`, `DuanjuPlayPage`, `LivePage`, `WebLivePage` | `src/hooks/useImmersivePlayer.ts` + `src/lib/playRecordService.ts` | Per-page duplicated player lifecycle & unmount hooks |
+| VOD Card & Favorite Routing | Duplicated `CmsVideoItem -> VideoCard` & favorite click routing in `HomePage` & `LibraryPage` | `src/lib/vodMapper.ts` (`routeFavoriteItem`, `cmsItemToFavoriteInput`) | Duplicated card mapping & broken netdisk favorite fallback |
+| Tauri Event & Storage Access | 11 files directly calling `@tauri-apps/*` (`listen()` race leaks) & scattered `localStorage` reads | `src/lib/tauri.ts` (`useTauriEvent` / `subscribeTauriEvent`) + `src/lib/storageKeys.ts` | Direct `@tauri-apps/*` and `localStorage` calls outside `src/lib/` |
+| Modals, Escape Stack & Z-Index | 11 hand-rolled modals, conflicting capture/bubble `Escape` listeners, 14 magic z-indices (`z-50..z-[10010]`) | `<Modal>` (`createPortal` + LIFO `useStackedEscape`) + `Z_LAYERS` (`src/lib/zIndex.ts`) | All ad-hoc modal wrappers & magic `z-[100+]` classes |
+| Multi-Select Batch State | 17 copy-pasted multi-select state machines across 16 `BatchActionBar` consumers | `useBatchSelection<T>` (`src/hooks/useBatchSelection.ts`) | >700 lines of duplicated selection boilerplate |
+| Embedded Cutout CSS | Dual `html.prism-embedded-active` & `body.mpv-cutout-active` class toggles | Single `html.prism-embedded-active` contract | All `mpv-cutout-active` rules & toggles |
+| Chinese Variant Conversion | Full `1.2 MB` `opencc-js` synchronous dictionary bundle | `opencc-js/core` + narrow dictionaries (`src/lib/opencc.ts`, `~115 kB` lazy chunks) | Full `opencc-js` import |
+| Zero-Caller Tauri IPC Surface | 24 registered Tauri commands & `api.*` wrappers with zero callers | 1:1 active command registry verified by `pnpm check:arch` | 24 dead Rust `#[tauri::command]` functions & TS `api.*` methods |
+
+---
+
+## 6. Automated Architectural Enforcement
 
 All architectural invariants are continuously enforced by local gates and `.github/workflows/ci.yml`:
 1. **`pnpm check:arch` (`scripts/check-architecture.mjs`)**:
    - Strict 1:1 Tauri IPC command parity between `src-tauri/src/lib.rs` and `src/lib/api.ts`, plus zero dead `api.*` wrappers.
    - Strict 6-layer unidirectional dependency DAG (`types < lib < store < hooks < components < pages`) and zero circular imports across all 116 TypeScript files.
    - Zero `@tauri-apps/*` imports outside `src/lib/{api,tauri}.ts` and zero `localStorage` usage outside `src/lib/{storageKeys,localSettings}.ts`.
-   - Zero `any`, `@ts-ignore`, `@ts-expect-error`, `@ts-nocheck`, legacy `mpv-cutout-active` selectors, or full `opencc-js` imports.
+   - Zero `any`, `@ts-ignore`, `@ts-expect-error`, `@ts-nocheck`, arbitrary `z-[100+]` overlay classes outside `src/lib/zIndex.ts`, legacy `mpv-cutout-active` selectors, or full `opencc-js` imports.
    - Zero `.danger_accept_invalid_certs(true)`, zero `Policy::limited(...)` outside `http_client.rs`, and zero `println!`/`eprintln!`/`dbg!` across all 52 Rust production modules.
 2. **`pnpm test` (`scripts/run-tests.mjs` + `tests/*.test.ts`)**:
-   - Fast esbuild + `node --test` contract & domain unit suite including 19-struct `DEFAULT_SETTINGS` <-> Rust `models.rs` JSON field parity and 47-key MoonTVPlus preference round-trip tests.
+   - Fast esbuild + `node --test` contract & domain unit suite (`16/16` tests) including 19-struct `DEFAULT_SETTINGS` <-> Rust `models.rs` JSON field parity and 47-key MoonTVPlus preference round-trip tests.
 3. **`cargo clippy --lib --bins --tests --no-deps -- -D warnings` & `cargo test --lib`**:
-   - Zero-warning Rust compilation and 107 unit & regression tests covering SSRF, singleflight RAII cancellation, trial-validated settings recovery, and transactional backup savepoint rollback.
+   - Zero-warning Rust compilation and `107/107` unit & regression tests covering SSRF & M3U8 privilege monotonicity, singleflight RAII cancellation, trial-validated settings recovery, and transactional backup savepoint rollback.

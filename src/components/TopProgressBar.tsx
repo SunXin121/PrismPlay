@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { Z_LAYERS } from '@/lib/zIndex';
 
 /**
  * Slim top emerald loading bar (inspired by MoonTVPlus TopProgressBar).
@@ -78,7 +79,7 @@ export const TopProgressBar: React.FC = () => {
   return (
     <div
       aria-hidden="true"
-      className="fixed top-0 left-0 right-0 z-[2100] h-[2.5px] pointer-events-none bg-transparent"
+      className={`fixed top-0 left-0 right-0 ${Z_LAYERS.TOP_PROGRESS} h-[2.5px] pointer-events-none bg-transparent`}
     >
       <div
         className="h-full bg-gradient-to-r from-brand-400 via-brand-500 to-brand2-400 shadow-[0_0_10px_rgb(var(--brand-500)/0.75)] transition-all duration-200 ease-out"

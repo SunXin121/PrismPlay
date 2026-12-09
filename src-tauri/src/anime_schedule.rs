@@ -563,10 +563,10 @@ fn current_beijing_week(now_ts: i64) -> (i64, Vec<String>) {
     let weekday_idx = dt.weekday().num_days_from_monday() as i64; // 0=Mon..6=Sun
     let today_date = dt.date_naive();
     let monday = today_date - chrono::Duration::days(weekday_idx);
-    let monday_dt = offset
-        .from_local_datetime(&monday.and_hms_opt(0, 0, 0).unwrap())
-        .single()
-        .unwrap();
+    let monday_dt = monday
+        .and_hms_opt(0, 0, 0)
+        .and_then(|naive| offset.from_local_datetime(&naive).single())
+        .unwrap_or(dt);
     let dates = (0..7)
         .map(|i| (monday + chrono::Duration::days(i)).format("%Y-%m-%d").to_string())
         .collect();
@@ -991,11 +991,18 @@ pub fn parse_yuc_schedule_html(
     season_month: u32,
     now_ts: i64,
 ) -> AppResult<AnimeScheduleData> {
-    let online_split_re = Regex::new(r"<!--\s*网络放送&其他\s*-->").unwrap();
-    let intro_split_re = Regex::new(r"<!--\s*新番介绍部分\s*-->").unwrap();
-    let day_re = Regex::new(r"<!--\s*(周[一二三四五六日])\s*-->").unwrap();
-    let time_re = Regex::new(r"^(\d{1,2}):(\d{2})[~～]?$").unwrap();
-    let ws_re = Regex::new(r"\s+").unwrap();
+    static ONLINE_SPLIT_RE: OnceLock<Regex> = OnceLock::new();
+    static INTRO_SPLIT_RE: OnceLock<Regex> = OnceLock::new();
+    static DAY_RE: OnceLock<Regex> = OnceLock::new();
+    static TIME_RE: OnceLock<Regex> = OnceLock::new();
+    static WS_RE: OnceLock<Regex> = OnceLock::new();
+    let online_split_re =
+        ONLINE_SPLIT_RE.get_or_init(|| Regex::new(r"<!--\s*网络放送&其他\s*-->").unwrap());
+    let intro_split_re =
+        INTRO_SPLIT_RE.get_or_init(|| Regex::new(r"<!--\s*新番介绍部分\s*-->").unwrap());
+    let day_re = DAY_RE.get_or_init(|| Regex::new(r"<!--\s*(周[一二三四五六日])\s*-->").unwrap());
+    let time_re = TIME_RE.get_or_init(|| Regex::new(r"^(\d{1,2}):(\d{2})[~～]?$").unwrap());
+    let ws_re = WS_RE.get_or_init(|| Regex::new(r"\s+").unwrap());
 
     let (weekly_html, online_html) = match online_split_re.find(html) {
         Some(m) => (&html[..m.start()], &html[m.end()..]),

@@ -163,9 +163,9 @@ for (const file of tsFiles) {
       `[Cutout SSoT] ${relPath} references legacy \`mpv-cutout-active\` (use \`html.prism-embedded-active\`)`
     );
   }
-  if (relPath !== 'src/lib/zIndex.ts' && /\bz-\[(?:99\d\d|1\d{4,})\]/.test(raw)) {
+  if (relPath !== 'src/lib/zIndex.ts' && /\bz-\[\d{3,}\]/.test(raw)) {
     violations.push(
-      `[Z-Index SSoT] ${relPath} uses magic high z-index class (use Z_LAYERS from src/lib/zIndex.ts)`
+      `[Z-Index SSoT] ${relPath} uses arbitrary overlay z-index class (use Z_LAYERS from src/lib/zIndex.ts)`
     );
   }
   if (/['"]opencc-js['"]/.test(clean)) {

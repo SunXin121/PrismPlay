@@ -1,15 +1,15 @@
 use crate::error::AppResult;
 use crate::http_client::{build_sanitized_headers, ssrf_redirect_policy, DEFAULT_BROWSER_UA};
-use crate::ssrf::is_local_or_private_http_url;
+use crate::m3u8::{looks_like_m3u8_url, parse_master_m3u8_variants};
 use crate::media_util::resolve_relative_url;
 use crate::models::{MediaHttpHeaders, SourceProbeCandidate, SourceProbeResult};
+use crate::ssrf::{is_local_or_private_http_url, parse_proxy_url};
 use futures_util::stream::{self, StreamExt};
 use parking_lot::Mutex;
-use regex::Regex;
 use reqwest::header::{HeaderMap, RANGE};
 use reqwest::Client;
 use std::collections::HashMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const OK_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
@@ -46,8 +46,8 @@ impl SpeedTestService {
         })
     }
 
-    fn client_for(&self, url: &str) -> &Client {
-        if is_local_or_private_http_url(url) {
+    fn client(&self, allow_private: bool) -> &Client {
+        if allow_private {
             &self.private_http
         } else {
             &self.public_http
@@ -162,8 +162,17 @@ impl SpeedTestService {
         };
         {
             let mut guard = self.cache.lock();
-            if guard.len() > 1000 {
+            if guard.len() >= 1000 {
                 guard.retain(|_, v| v.cached_at.elapsed() < v.ttl);
+                if guard.len() >= 1000 {
+                    if let Some(oldest_key) = guard
+                        .iter()
+                        .min_by_key(|(_, v)| v.cached_at)
+                        .map(|(k, _)| k.clone())
+                    {
+                        guard.remove(&oldest_key);
+                    }
+                }
             }
             guard.insert(
                 cache_key,
@@ -185,17 +194,21 @@ impl SpeedTestService {
         headers: &HeaderMap,
         sample_limit: usize,
     ) -> SourceProbeResult {
-        let lower = url.to_ascii_lowercase();
-        let looks_m3u8 = lower.contains(".m3u8") || lower.contains(".m3u");
+        let allow_private = is_local_or_private_http_url(url);
+        if let Err(e) = parse_proxy_url(url, allow_private) {
+            return make_terminal_result(key, url, "unsupported", &e.to_string());
+        }
 
-        if looks_m3u8 {
-            return self.probe_m3u8(key, url, headers, sample_limit, 0).await;
+        if looks_like_m3u8_url(url) {
+            return self
+                .probe_m3u8(key, url, headers, sample_limit, 0, allow_private)
+                .await;
         }
 
         // Probe direct media via partial Range GET
         let t0 = Instant::now();
         let req = self
-            .client_for(url)
+            .client(allow_private)
             .get(url)
             .headers(headers.clone())
             .header(RANGE, format!("bytes=0-{}", sample_limit.saturating_sub(1)));
@@ -231,7 +244,7 @@ impl SpeedTestService {
             let text = resp.text().await.unwrap_or_default();
             if text.trim_start().starts_with("#EXTM3U") {
                 return self
-                    .probe_m3u8_body(key, url, &text, headers, sample_limit, ping_ms, 0)
+                    .probe_m3u8_body(key, url, &text, headers, sample_limit, ping_ms, 0, allow_private)
                     .await;
             }
             return make_terminal_result(key, url, "unsupported", "非有效 M3U8 响应");
@@ -282,13 +295,23 @@ impl SpeedTestService {
         headers: &'a HeaderMap,
         sample_limit: usize,
         depth: u8,
+        allow_private: bool,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = SourceProbeResult> + Send + 'a>> {
         Box::pin(async move {
             if depth > 3 {
                 return make_terminal_result(key, url, "unsupported", "M3U8 嵌套层级过深");
             }
+            if let Err(e) = parse_proxy_url(url, allow_private) {
+                return make_terminal_result(key, url, "unsupported", &e.to_string());
+            }
             let t0 = Instant::now();
-            let resp = match self.client_for(url).get(url).headers(headers.clone()).send().await {
+            let resp = match self
+                .client(allow_private)
+                .get(url)
+                .headers(headers.clone())
+                .send()
+                .await
+            {
                 Ok(r) => r,
                 Err(e) => {
                     let status = if e.is_timeout() { "timeout" } else { "unreachable" };
@@ -312,8 +335,17 @@ impl SpeedTestService {
             if !text.contains("#EXTM3U") && !text.contains("#EXTINF") && !text.contains("#EXT-X-STREAM-INF") {
                 return make_terminal_result(key, url, "unsupported", "非有效 M3U8 索引");
             }
-            self.probe_m3u8_body(key, &final_url, &text, headers, sample_limit, ping_ms, depth)
-                .await
+            self.probe_m3u8_body(
+                key,
+                &final_url,
+                &text,
+                headers,
+                sample_limit,
+                ping_ms,
+                depth,
+                allow_private,
+            )
+            .await
         })
     }
 
@@ -327,11 +359,12 @@ impl SpeedTestService {
         sample_limit: usize,
         ping_ms: u64,
         depth: u8,
+        allow_private: bool,
     ) -> SourceProbeResult {
-        let variants = parse_m3u8_variants(text, base_url);
+        let variants = parse_master_m3u8_variants(text, Some(base_url));
         if let Some(best) = variants.first() {
             let mut sub = self
-                .probe_m3u8(key, &best.url, headers, sample_limit, depth + 1)
+                .probe_m3u8(key, &best.url, headers, sample_limit, depth + 1, allow_private)
                 .await;
             if sub.status == "ok" {
                 sub.url = base_url.to_string();
@@ -362,9 +395,12 @@ impl SpeedTestService {
         let mut est_bandwidth: Option<u64> = None;
 
         if let Some(seg) = seg_url {
+            if let Err(e) = parse_proxy_url(&seg, allow_private) {
+                return make_terminal_result(key, base_url, "unsupported", &e.to_string());
+            }
             let dl_start = Instant::now();
             match self
-                .client_for(base_url)
+                .client(allow_private)
                 .get(&seg)
                 .headers(headers.clone())
                 .header(RANGE, format!("bytes=0-{}", sample_limit.saturating_sub(1)))
@@ -438,57 +474,6 @@ impl SpeedTestService {
             error: None,
         }
     }
-}
-
-#[derive(Debug, Clone)]
-pub struct M3u8Variant {
-    pub url: String,
-    pub width: Option<u32>,
-    pub height: Option<u32>,
-    pub bandwidth: Option<u64>,
-}
-
-pub fn parse_m3u8_variants(text: &str, base_url: &str) -> Vec<M3u8Variant> {
-    static RE_RES: OnceLock<Regex> = OnceLock::new();
-    static RE_BW: OnceLock<Regex> = OnceLock::new();
-    let re_res = RE_RES.get_or_init(|| Regex::new(r"(?i)RESOLUTION=(\d+)x(\d+)").unwrap());
-    let re_bw = RE_BW.get_or_init(|| Regex::new(r"(?i)BANDWIDTH=(\d+)").unwrap());
-
-    let lines: Vec<&str> = text.lines().map(str::trim).collect();
-    let mut out = Vec::new();
-    let mut pending: Option<(Option<u32>, Option<u32>, Option<u64>)> = None;
-
-    for line in lines {
-        if line.starts_with("#EXT-X-STREAM-INF:") {
-            let (w, h) = re_res
-                .captures(line)
-                .map(|c| {
-                    (
-                        c.get(1).and_then(|m| m.as_str().parse::<u32>().ok()),
-                        c.get(2).and_then(|m| m.as_str().parse::<u32>().ok()),
-                    )
-                })
-                .unwrap_or((None, None));
-            let bw = re_bw
-                .captures(line)
-                .and_then(|c| c.get(1))
-                .and_then(|m| m.as_str().parse::<u64>().ok());
-            pending = Some((w, h, bw));
-        } else if !line.is_empty() && !line.starts_with('#') {
-            if let Some((w, h, bw)) = pending.take() {
-                let resolved = resolve_relative_url(Some(base_url), line);
-                out.push(M3u8Variant {
-                    url: resolved,
-                    width: w,
-                    height: h,
-                    bandwidth: bw,
-                });
-            }
-        }
-    }
-
-    out.sort_by_key(|v| std::cmp::Reverse((v.height.unwrap_or(0), v.bandwidth.unwrap_or(0))));
-    out
 }
 
 fn find_first_m3u8_segment(text: &str, base_url: &str) -> Option<String> {
@@ -652,18 +637,41 @@ pub fn compute_score(res: &SourceProbeResult, strategy: &str) -> f64 {
 mod tests {
     use super::*;
 
-    #[test]
-    fn parses_master_m3u8_variants_sorted_by_resolution() {
-        let m3u8 = r#"#EXTM3U
-#EXT-X-STREAM-INF:BANDWIDTH=1200000,RESOLUTION=1280x720
-720p/index.m3u8
-#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080
-1080p/index.m3u8
-"#;
-        let list = parse_m3u8_variants(m3u8, "https://cdn.example.com/v/master.m3u8");
-        assert_eq!(list.len(), 2);
-        assert_eq!(list[0].height, Some(1080));
-        assert_eq!(list[0].url, "https://cdn.example.com/v/1080p/index.m3u8");
+    #[tokio::test]
+    async fn blocks_public_m3u8_referencing_loopback_variant_or_segment() {
+        let svc = SpeedTestService::new().unwrap();
+        let headers = HeaderMap::new();
+        let variant_m3u8 = "#EXTM3U\n\
+            #EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1920x1080\n\
+            http://127.0.0.1:8080/internal.m3u8\n";
+        let res = svc
+            .probe_m3u8_body(
+                "evil-variant",
+                "https://cdn.example.com/v/master.m3u8",
+                variant_m3u8,
+                &headers,
+                FAST_SAMPLE_BYTES,
+                10,
+                0,
+                false,
+            )
+            .await;
+        assert_eq!(res.status, "unsupported");
+
+        let seg_m3u8 = "#EXTM3U\n#EXTINF:6.0,\nhttp://127.0.0.1:8080/secret.ts\n";
+        let seg_res = svc
+            .probe_m3u8_body(
+                "evil-seg",
+                "https://cdn.example.com/v/index.m3u8",
+                seg_m3u8,
+                &headers,
+                FAST_SAMPLE_BYTES,
+                10,
+                0,
+                false,
+            )
+            .await;
+        assert_eq!(seg_res.status, "unsupported");
     }
 
     #[test]

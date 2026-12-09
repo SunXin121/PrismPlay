@@ -2718,14 +2718,22 @@ fn decode_pan123_download_url(raw: &str) -> String {
 }
 
 fn parse_cmcc_share_id(url: &str) -> AppResult<String> {
-    let re = Regex::new(r"(?:yun|caiyun)\.139\.com/(?:shareweb/#/w/i/|sharewap/#/m/i\?|[mw]/i(?:/|\?))([^&/\s#]+)").unwrap();
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r"(?:yun|caiyun)\.139\.com/(?:shareweb/#/w/i/|sharewap/#/m/i\?|[mw]/i(?:/|\?))([^&/\s#]+)")
+            .unwrap()
+    });
     re.captures(url)
         .map(|c| c[1].to_string())
         .ok_or_else(|| AppError::msg("无法解析移动云盘分享链接"))
 }
 
 fn parse_pan115_share_url(url: &str, passcode: &str) -> AppResult<(String, String)> {
-    let re = Regex::new(r"(?i)(?:115|anxia|115cdn)\.com/s/([a-zA-Z0-9]+)(?:\?password=([^&#\s]+))?").unwrap();
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:115|anxia|115cdn)\.com/s/([a-zA-Z0-9]+)(?:\?password=([^&#\s]+))?")
+            .unwrap()
+    });
     let caps = re
         .captures(url)
         .ok_or_else(|| AppError::msg("无法解析 115 分享链接"))?;
