@@ -10,6 +10,7 @@ import {
   type MultiLevelSelection,
 } from '@/components/MultiLevelSelector';
 import { VideoCard } from '@/components/VideoCard';
+import { VirtualScrollableGrid } from '@/components/VirtualScrollableGrid';
 import { WeekdaySelector, getTodayWeekdayKey } from '@/components/WeekdaySelector';
 import {
   api,
@@ -805,7 +806,7 @@ export const DiscoverPage: React.FC<DiscoverPageProps> = ({ category, initialVie
               ) : doubanItems.length === 0 && (category !== 'custom' || customCats.length > 0) ? (
                 <div className="py-20 text-center text-sm text-gray-400">暂无匹配影片</div>
               ) : (
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-7 gap-4">
+                <VirtualScrollableGrid gridClassName="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-7 gap-4">
                   {doubanItems.map((item) => {
                     const isBgm = isAnimeDailyGrid;
                     const favKey = isBgm ? `bgm:${item.id}` : `douban:${item.id}`;
@@ -869,7 +870,7 @@ export const DiscoverPage: React.FC<DiscoverPageProps> = ({ category, initialVie
                       />
                     );
                   })}
-                </div>
+                </VirtualScrollableGrid>
               )}
 
               {/* Infinite scroll sentinel & manual load-more button */}
@@ -1016,7 +1017,7 @@ export const DiscoverPage: React.FC<DiscoverPageProps> = ({ category, initialVie
               ) : tmdbItems.length === 0 ? (
                 <div className="py-20 text-center text-sm text-gray-400">暂无匹配影片</div>
               ) : (
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-7 gap-4">
+                <VirtualScrollableGrid gridClassName="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-7 gap-4">
                   {tmdbItems.map((item) => {
                     const favKey = `tmdb:${item.mediaType}:${item.id}`;
                     const yr = extractYear(item.releaseDate);
@@ -1056,7 +1057,7 @@ export const DiscoverPage: React.FC<DiscoverPageProps> = ({ category, initialVie
                       />
                     );
                   })}
-                </div>
+                </VirtualScrollableGrid>
               )}
 
               {tmdbTotalPages > 1 && (

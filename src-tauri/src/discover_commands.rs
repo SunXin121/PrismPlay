@@ -30,7 +30,7 @@ pub async fn douban_categories(
     limit: Option<usize>,
     start: Option<usize>,
 ) -> AppResult<DoubanListResponse> {
-    let settings = state.db.load_settings()?;
+    let settings = state.db.load_settings_arc()?;
     state
         .douban
         .categories(
@@ -59,7 +59,7 @@ pub async fn douban_recommends(
     limit: Option<usize>,
     start: Option<usize>,
 ) -> AppResult<DoubanListResponse> {
-    let settings = state.db.load_settings()?;
+    let settings = state.db.load_settings_arc()?;
     state
         .douban
         .recommends(
@@ -86,7 +86,7 @@ pub async fn douban_list(
     limit: Option<usize>,
     start: Option<usize>,
 ) -> AppResult<DoubanListResponse> {
-    let settings = state.db.load_settings()?;
+    let settings = state.db.load_settings_arc()?;
     state
         .douban
         .list(
@@ -101,7 +101,7 @@ pub async fn douban_list(
 
 #[tauri::command]
 pub async fn douban_detail(state: State<'_, AppState>, id: String) -> AppResult<DoubanDetail> {
-    let settings = state.db.load_settings()?;
+    let settings = state.db.load_settings_arc()?;
     state.douban.detail(&settings.douban, &id).await
 }
 
@@ -110,7 +110,7 @@ pub async fn douban_search(
     state: State<'_, AppState>,
     query: String,
 ) -> AppResult<Vec<DoubanSearchItem>> {
-    let settings = state.db.load_settings()?;
+    let settings = state.db.load_settings_arc()?;
     state.douban.search(&settings.douban, &query).await
 }
 
@@ -123,7 +123,7 @@ pub async fn douban_comments(
     limit: Option<usize>,
     sort: Option<String>,
 ) -> AppResult<DoubanCommentsResponse> {
-    let settings = state.db.load_settings()?;
+    let settings = state.db.load_settings_arc()?;
     if !settings.douban.enable_comments {
         return Err(AppError::msg("全局豆瓣短评开关已关闭"));
     }
@@ -163,7 +163,7 @@ pub async fn bangumi_calendar(
     state: State<'_, AppState>,
     force_refresh: Option<bool>,
 ) -> AppResult<Vec<BangumiCalendarDay>> {
-    let settings = state.db.load_settings()?;
+    let settings = state.db.load_settings_arc()?;
     state
         .anime
         .get_bangumi_calendar(&settings.anime, force_refresh.unwrap_or(false))
@@ -172,7 +172,7 @@ pub async fn bangumi_calendar(
 
 #[tauri::command]
 pub async fn bangumi_subject(state: State<'_, AppState>, id: i64) -> AppResult<BangumiSubject> {
-    let settings = state.db.load_settings()?;
+    let settings = state.db.load_settings_arc()?;
     state.anime.get_bangumi_subject(&settings.anime, id).await
 }
 
@@ -182,7 +182,7 @@ pub async fn anime_schedule(
     source: Option<String>,
     force_refresh: Option<bool>,
 ) -> AppResult<AnimeScheduleData> {
-    let settings = state.db.load_settings()?;
+    let settings = state.db.load_settings_arc()?;
     state
         .anime
         .get_schedule(
@@ -203,7 +203,7 @@ pub async fn tmdb_images(
     page: Option<usize>,
     page_size: Option<usize>,
 ) -> AppResult<TmdbImagesResponse> {
-    let settings = state.db.load_settings()?;
+    let settings = state.db.load_settings_arc()?;
     state
         .tmdb
         .images(&settings.tmdb, &media_type, id, page, page_size)
@@ -217,7 +217,7 @@ pub async fn tmdb_episode_images(
     season_number: i32,
     episode_number: i32,
 ) -> AppResult<Vec<TmdbImageItem>> {
-    let settings = state.db.load_settings()?;
+    let settings = state.db.load_settings_arc()?;
     state
         .tmdb
         .episode_images(&settings.tmdb, tv_id, season_number, episode_number)
@@ -230,7 +230,7 @@ pub async fn tmdb_videos(
     media_type: String,
     id: i64,
 ) -> AppResult<Vec<TmdbVideoItem>> {
-    let settings = state.db.load_settings()?;
+    let settings = state.db.load_settings_arc()?;
     state.tmdb.videos(&settings.tmdb, &media_type, id).await
 }
 
@@ -240,7 +240,7 @@ pub async fn tmdb_credits(
     media_type: String,
     id: i64,
 ) -> AppResult<TmdbCreditsResponse> {
-    let settings = state.db.load_settings()?;
+    let settings = state.db.load_settings_arc()?;
     state.tmdb.credits(&settings.tmdb, &media_type, id).await
 }
 
@@ -251,7 +251,7 @@ pub async fn tmdb_resolve_by_title(
     media_type: Option<String>,
     year: Option<String>,
 ) -> AppResult<Option<(String, i64)>> {
-    let settings = state.db.load_settings()?;
+    let settings = state.db.load_settings_arc()?;
     if settings.tmdb.api_key.trim().is_empty() {
         return Ok(None);
     }
@@ -277,7 +277,7 @@ pub async fn smart_recommendations(
     year: Option<String>,
     mode: Option<String>,
 ) -> AppResult<SmartRecommendationsResponse> {
-    let settings = state.db.load_settings()?;
+    let settings = state.db.load_settings_arc()?;
     let eff_mode = match mode
         .as_deref()
         .unwrap_or(settings.douban.recommendation_source.as_str())
@@ -425,7 +425,7 @@ pub async fn home_banner(
     state: State<'_, AppState>,
     source: Option<String>,
 ) -> AppResult<BannerResponse> {
-    let settings = state.db.load_settings()?;
+    let settings = state.db.load_settings_arc()?;
     let requested = source
         .as_deref()
         .unwrap_or(settings.home.banner_data_source.as_str())
@@ -581,7 +581,7 @@ pub async fn home_hot_duanju(state: State<'_, AppState>) -> AppResult<Vec<CmsVid
 pub async fn list_custom_categories(
     state: State<'_, AppState>,
 ) -> AppResult<Vec<CustomCategoryItem>> {
-    let settings = state.db.load_settings()?;
+    let settings = state.db.load_settings_arc()?;
     let mut out = Vec::new();
     let mut seen = HashSet::new();
 
@@ -661,7 +661,7 @@ pub async fn search_suggestions(
         return Ok(Vec::new());
     }
     let q_lower = q.to_lowercase();
-    let settings = state.db.load_settings()?;
+    let settings = state.db.load_settings_arc()?;
     let mut items: Vec<SearchSuggestionItem> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 

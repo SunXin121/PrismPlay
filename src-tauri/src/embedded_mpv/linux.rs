@@ -59,6 +59,25 @@ fn collect_bundled_linux_candidates(resource_dir: Option<&Path>) -> Vec<PathBuf>
     collect_existing_lib_candidates(&dirs, &sonames)
 }
 
+fn probe_linux_libmpv_candidate(resource_dir: Option<&Path>) -> Option<PathBuf> {
+    if let Some(first) = collect_bundled_linux_candidates(resource_dir).into_iter().next() {
+        return Some(first);
+    }
+    let sonames = ["libmpv.so.2", "libmpv.so.1", "libmpv.so"];
+    let sys_dirs = [
+        PathBuf::from("/usr/lib"),
+        PathBuf::from("/usr/lib64"),
+        PathBuf::from("/usr/lib/x86_64-linux-gnu"),
+        PathBuf::from("/usr/lib/aarch64-linux-gnu"),
+        PathBuf::from("/usr/local/lib"),
+        PathBuf::from("/lib"),
+        PathBuf::from("/lib64"),
+    ];
+    collect_existing_lib_candidates(&sys_dirs, &sonames)
+        .into_iter()
+        .next()
+}
+
 fn load_linux_libmpv(resource_dir: Option<&Path>) -> Result<LibMpv, String> {
     let mut last_err = String::new();
     let mut loaded: Option<(Library, String)> = None;
@@ -1060,8 +1079,9 @@ const GL_VENDOR_OTHER: u8 = 1;
 const GL_VENDOR_NVIDIA: u8 = 2;
 
 pub struct EmbeddedMpvHost {
-    lib: Option<Arc<LibMpv>>,
-    lib_error: Option<String>,
+    resource_dir: Option<PathBuf>,
+    probed_lib_path: Option<String>,
+    lib_cell: OnceLock<Result<Arc<LibMpv>, String>>,
     attached: Arc<AtomicBool>,
     gl_vendor_kind: AtomicU8,
     gl_error: Arc<SyncMutex<Option<String>>>,
@@ -1117,20 +1137,53 @@ fn tune_webkit_memory(webview: &webkit2gtk::WebView) {
 }
 
 impl EmbeddedMpvHost {
+    fn ensure_lib(&self) -> Result<Arc<LibMpv>, String> {
+        self.lib_cell
+            .get_or_init(|| {
+                match load_linux_libmpv(self.resource_dir.as_deref()) {
+                    Ok(l) => Ok(Arc::new(l)),
+                    Err(e) => {
+                        warn!("[embedded-mpv] {e}");
+                        Err(e)
+                    }
+                }
+            })
+            .clone()
+    }
+
+    fn loaded_lib(&self) -> Option<Arc<LibMpv>> {
+        self.lib_cell.get().and_then(|r| r.as_ref().ok()).cloned()
+    }
+
     pub fn attach_to_window(window: &WebviewWindow, resource_dir: Option<PathBuf>) -> Arc<Self> {
         ensure_c_numeric_locale();
 
-        let (lib, lib_error) = match load_linux_libmpv(resource_dir.as_deref()) {
-            Ok(l) => (Some(Arc::new(l)), None),
-            Err(e) => {
-                warn!("[embedded-mpv] {e}");
-                (None, Some(e))
+        // Fast zero-dlopen filesystem probe so cold start & idle browsing never map 100+ MiB of
+        // libmpv/FFmpeg shared libraries until the user actually plays media.
+        let probed_lib_path = probe_linux_libmpv_candidate(resource_dir.as_deref())
+            .map(|p| p.to_string_lossy().to_string());
+        let lib_cell = OnceLock::new();
+        let has_lib = if probed_lib_path.is_some() {
+            true
+        } else {
+            // Rare fallback (e.g. custom LD_LIBRARY_PATH / NixOS store): probe via dlopen once
+            match load_linux_libmpv(resource_dir.as_deref()) {
+                Ok(l) => {
+                    let _ = lib_cell.set(Ok(Arc::new(l)));
+                    true
+                }
+                Err(e) => {
+                    warn!("[embedded-mpv] {e}");
+                    let _ = lib_cell.set(Err(e));
+                    false
+                }
             }
         };
 
         let host = Arc::new(Self {
-            lib,
-            lib_error,
+            resource_dir,
+            probed_lib_path,
+            lib_cell,
             attached: Arc::new(AtomicBool::new(false)),
             gl_vendor_kind: AtomicU8::new(GL_VENDOR_UNKNOWN),
             gl_error: Arc::new(SyncMutex::new(None)),
@@ -1139,7 +1192,6 @@ impl EmbeddedMpvHost {
             active: SyncMutex::new(None),
         });
 
-        let has_lib = host.lib.is_some();
         let attached = host.attached.clone();
         let gl_error = host.gl_error.clone();
         let viewport = host.viewport.clone();
@@ -1275,7 +1327,7 @@ impl EmbeddedMpvHost {
     }
 
     pub fn support_info(&self) -> (bool, Option<String>) {
-        if let Some(ref e) = self.lib_error {
+        if let Some(Err(e)) = self.lib_cell.get() {
             return (false, Some(e.clone()));
         }
         if let Some(ref e) = *self.gl_error.lock() {
@@ -1300,10 +1352,15 @@ impl EmbeddedMpvHost {
     }
 
     pub fn library_info(&self) -> (Option<String>, Option<String>) {
-        match self.lib.as_ref() {
-            Some(l) => (Some(l.loaded_from.clone()), Some(l.api_version.clone())),
-            None => (None, None),
+        if let Some(Ok(l)) = self.lib_cell.get() {
+            return (Some(l.loaded_from.clone()), Some(l.api_version.clone()));
         }
+        if self.lib_cell.get().is_none() {
+            if let Some(ref path) = self.probed_lib_path {
+                return (Some(path.clone()), Some("内置 libmpv (按需懒加载)".to_string()));
+            }
+        }
+        (None, None)
     }
 
     pub fn has_native_handle(&self) -> bool {
@@ -1332,10 +1389,7 @@ impl EmbeddedMpvHost {
                 reason.unwrap_or_else(|| "内嵌播放器不可用".into()),
             ));
         }
-        let lib = self
-            .lib
-            .clone()
-            .ok_or_else(|| AppError::msg("libmpv 未加载"))?;
+        let lib = self.ensure_lib().map_err(AppError::msg)?;
 
         // Tear down any previous embedded handle cleanly first
         self.stop().await;
@@ -1514,7 +1568,7 @@ impl EmbeddedMpvHost {
         let handle_addr = inst.handle_addr;
         let drain = inst.drain_thread.take();
         let ipc_path = inst.ipc_path.clone();
-        let lib = self.lib.clone();
+        let lib = self.loaded_lib();
 
         // 0 = pending GTK detach, 1 = detached on GTK, 2 = caller timed out (defer handle destroy to GTK callback)
         const STATE_PENDING: u8 = 0;
@@ -1588,7 +1642,7 @@ impl EmbeddedMpvHost {
         let handle_addr = inst.handle_addr;
         let drain = inst.drain_thread.take();
         let ipc_path = inst.ipc_path.clone();
-        let lib = self.lib.clone();
+        let lib = self.loaded_lib();
 
         if glib::MainContext::default().is_owner() {
             GTK_UI.with(|cell| {

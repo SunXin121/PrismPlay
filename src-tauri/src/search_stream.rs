@@ -190,7 +190,7 @@ impl SearchStreamManager {
             });
         }
 
-        let settings = db.load_settings()?;
+        let settings = db.load_settings_arc()?;
         let configured_max = settings.sources.search_downstream_max_page.clamp(1, 10);
         let eff_max_pages = max_pages.unwrap_or(1).clamp(1, configured_max);
         let disable_yellow = settings.sources.disable_yellow_filter;

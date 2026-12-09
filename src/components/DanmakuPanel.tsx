@@ -25,7 +25,7 @@ import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
 import { autoMatchAndLoadDanmaku } from '@/lib/danmakuService';
 import { pickOpenFile, pickSaveFile } from '@/lib/tauri';
 import { stripDanmakuSource } from '@/lib/format';
-import { useApp, useMpvState } from '@/store/appStore';
+import { useApp, useMpvSelector } from '@/store/appStore';
 import type {
   DanmakuAnime,
   DanmakuEpisode,
@@ -63,7 +63,7 @@ export const DanmakuPanel: React.FC<DanmakuPanelProps> = ({
   onLoaded,
 }) => {
   const { settings, showToast } = useApp();
-  const mpvState = useMpvState();
+  const danmakuVisible = useMpvSelector((s) => s.danmakuVisible);
   const [subTab, setSubTab] = useState<'source' | 'filter'>('source');
   const [keyword, setKeyword] = useState(title);
   const [searching, setSearching] = useState(false);
@@ -306,7 +306,7 @@ export const DanmakuPanel: React.FC<DanmakuPanelProps> = ({
         episodeTitle: loadedInfo.episodeTitle,
         forceRefresh: false,
         applyToMpv: true,
-        visible: mpvState.danmakuVisible,
+        visible: danmakuVisible,
       });
       onLoaded(info);
       if (toastMsg) showToast(toastMsg, 'success');
@@ -488,7 +488,7 @@ export const DanmakuPanel: React.FC<DanmakuPanelProps> = ({
       }
       return;
     }
-    const next = !mpvState.danmakuVisible;
+    const next = !danmakuVisible;
     try {
       await api.mpvSetDanmakuVisible(next);
     } catch {
@@ -536,19 +536,19 @@ export const DanmakuPanel: React.FC<DanmakuPanelProps> = ({
               title={
                 !hasDanmaku
                   ? '尚未加载弹幕，点击自动匹配'
-                  : mpvState.danmakuVisible
+                  : danmakuVisible
                     ? '隐藏 mpv 弹幕'
                     : '显示 mpv 弹幕'
               }
               className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-colors disabled:opacity-60 ${
-                hasDanmaku && mpvState.danmakuVisible
+                hasDanmaku && danmakuVisible
                   ? 'bg-brand-500/20 text-brand-600 dark:text-brand-300'
                   : 'bg-gray-200 dark:bg-gray-700 text-gray-600 dark:text-gray-300'
               }`}
             >
               {isBusyMatching ? (
                 <Loader2 className="w-3 h-3 animate-spin" />
-              ) : hasDanmaku && mpvState.danmakuVisible ? (
+              ) : hasDanmaku && danmakuVisible ? (
                 <Eye className="w-3 h-3" />
               ) : (
                 <EyeOff className="w-3 h-3" />
@@ -558,7 +558,7 @@ export const DanmakuPanel: React.FC<DanmakuPanelProps> = ({
                   ? '匹配中'
                   : !hasDanmaku
                     ? '未加载'
-                    : mpvState.danmakuVisible
+                    : danmakuVisible
                       ? '显示中'
                       : '已隐藏'}
               </span>

@@ -42,7 +42,7 @@ import {
   toggleWindowFullscreen,
 } from '@/lib/tauri';
 import { formatDuration, formatSpeed } from '@/lib/format';
-import { useApp } from '@/store/appStore';
+import { useApp, useMpvState, useProxyStats } from '@/store/appStore';
 import type {
   DanmakuHeatmapData,
   DanmakuLoadedInfo,
@@ -174,8 +174,8 @@ interface EmbeddedPlayerOverlayProps {
   episodeLabel?: string;
   posterUrl?: string;
   backdropUrl?: string;
-  mpvState: MpvState;
-  proxyStats: ProxyStats;
+  mpvState?: MpvState;
+  proxyStats?: ProxyStats;
   isCurrentMpv: boolean;
   launching: boolean;
   errorMessage: string | null;
@@ -217,8 +217,8 @@ export const EmbeddedPlayerOverlay: React.FC<EmbeddedPlayerOverlayProps> = ({
   episodeLabel,
   posterUrl,
   backdropUrl,
-  mpvState,
-  proxyStats,
+  mpvState: mpvStateProp,
+  proxyStats: proxyStatsProp,
   isCurrentMpv,
   launching,
   errorMessage,
@@ -253,6 +253,10 @@ export const EmbeddedPlayerOverlay: React.FC<EmbeddedPlayerOverlayProps> = ({
   verticalArrowMode = 'volume',
 }) => {
   const { settings, updateSettings, syncSettingsState, setVideoCutout, showToast } = useApp();
+  const liveMpvState = useMpvState();
+  const liveProxyStats = useProxyStats();
+  const mpvState = mpvStateProp ?? liveMpvState;
+  const proxyStats = proxyStatsProp ?? liveProxyStats;
 
   const seekStep = Math.max(1, Number(settings.mpv.seekStepSeconds) || RECOMMENDED_SEEK_STEP);
   const quickForward = Math.max(

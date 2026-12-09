@@ -434,6 +434,11 @@ const EpisodeSelectorPanelInner: React.FC<EpisodeSelectorPanelProps> = ({
                       });
                     }}
                     title={`${correctedSub ? `${correctedSub} · ` : ''}${ep.name}${sizeText}${isOffline ? ' · 已离线' : ''}${progPct > 0 ? ` · 已看 ${Math.round(progPct)}%` : ''} · 右键查看详情`}
+                    style={
+                      visibleIndices.length > 120
+                        ? { contentVisibility: 'auto', containIntrinsicSize: '48px 40px' }
+                        : undefined
+                    }
                     className={`relative overflow-hidden h-10 min-w-10 px-3 py-2 flex items-center justify-center text-sm font-medium rounded-md transition-all duration-200 whitespace-nowrap font-mono border select-none ${
                       isActive
                         ? 'bg-brand-500 text-white border-brand-400 shadow-lg shadow-brand-500/25 dark:bg-brand-600 cursor-default'
@@ -483,6 +488,11 @@ const EpisodeSelectorPanelInner: React.FC<EpisodeSelectorPanelProps> = ({
                       if (!isActive) onSelectEpisode(idx);
                     }}
                     title={ep.url || ep.name}
+                    style={
+                      visibleIndices.length > 60
+                        ? { contentVisibility: 'auto', containIntrinsicSize: '280px 64px' }
+                        : undefined
+                    }
                     className={`relative overflow-hidden flex items-start gap-2.5 w-full px-3 py-2.5 rounded-lg border text-left transition-all duration-200 ${
                       isActive
                         ? 'bg-brand-500 text-white border-brand-400 shadow-lg shadow-brand-500/25 dark:bg-brand-600 cursor-default'

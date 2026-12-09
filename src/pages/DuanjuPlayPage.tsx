@@ -17,7 +17,7 @@ import { useImmersivePlayer } from '@/hooks/useImmersivePlayer';
 import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
 import { buildSessionPlayRecord } from '@/lib/playRecordService';
 import { getActiveEpisodes } from '@/lib/session';
-import { useApp, useMpvState, useProxyStats } from '@/store/appStore';
+import { getMpvStateSnapshot, useApp, useMpvDiscreteState } from '@/store/appStore';
 import type { UnifiedPlaySession } from '@/types';
 
 interface DuanjuPlayPageProps {
@@ -52,8 +52,7 @@ export const DuanjuPlayPage: React.FC<DuanjuPlayPageProps> = ({
     setHideNavigation,
     showToast,
   } = useApp();
-  const mpvState = useMpvState();
-  const proxyStats = useProxyStats();
+  const mpvState = useMpvDiscreteState();
 
   const [session, setSession] = useState<UnifiedPlaySession | null>(initialSession || null);
   const [loadingSession, setLoadingSession] = useState(!initialSession);
@@ -77,15 +76,13 @@ export const DuanjuPlayPage: React.FC<DuanjuPlayPageProps> = ({
   activeLineIdRef.current = activeLineId;
   const episodeIndexRef = useRef(episodeIndex);
   episodeIndexRef.current = episodeIndex;
-  const mpvStateRef = useRef(mpvState);
-  mpvStateRef.current = mpvState;
   const playRecordsRef = useRef(playRecords);
   playRecordsRef.current = playRecords;
 
   const flushCurrentProgress = useCallback(() => {
     if (!isTauriRuntime()) return;
     const sess = sessionRef.current;
-    const st = mpvStateRef.current;
+    const st = getMpvStateSnapshot();
     if (!sess || !st.running || st.sessionId !== sess.id || st.timePos < 1) return;
     const existing = playRecordsRef.current.find((r) => r.id === sess.id);
     const rec = buildSessionPlayRecord({
@@ -386,8 +383,6 @@ export const DuanjuPlayPage: React.FC<DuanjuPlayPageProps> = ({
                 : undefined
             }
             posterUrl={poster}
-            mpvState={mpvState}
-            proxyStats={proxyStats}
             isCurrentMpv={isCurrentMpv}
             launching={launching}
             errorMessage={visibleMpvError}

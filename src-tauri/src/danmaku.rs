@@ -6,20 +6,25 @@ use crate::models::{
     BUILTIN_DANMAKU_API_BASE, BUILTIN_DANMAKU_API_TOKEN,
 };
 use crate::subtitle::decode_bytes_auto;
+use lru::LruCache;
+use parking_lot::Mutex;
 use regex::Regex;
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tracing::{info, warn};
 
 const CACHE_TTL_SECS: i64 = 24 * 60 * 60;
+const MEM_EPISODE_CACHE_CAP: usize = 2;
 
 pub struct DanmakuService {
     http: Client,
     db: Arc<Database>,
+    mem_cache: Mutex<LruCache<i64, Arc<Vec<DanmakuComment>>>>,
 }
 
 impl DanmakuService {
@@ -28,7 +33,39 @@ impl DanmakuService {
             .connect_timeout(Duration::from_secs(12))
             .timeout(Duration::from_secs(60))
             .build()?;
-        Ok(Self { http, db })
+        let cap = NonZeroUsize::new(MEM_EPISODE_CACHE_CAP).expect("non-zero danmaku lru cap");
+        Ok(Self {
+            http,
+            db,
+            mem_cache: Mutex::new(LruCache::new(cap)),
+        })
+    }
+
+    pub fn clear_mem_cache(&self) {
+        self.mem_cache.lock().clear();
+    }
+
+    fn get_or_load_cached(&self, episode_id: i64) -> AppResult<Option<Arc<Vec<DanmakuComment>>>> {
+        if let Some(hit) = self.mem_cache.lock().get(&episode_id).cloned() {
+            return Ok(Some(hit));
+        }
+        let Some(comments) = self.db.get_danmaku_cache(episode_id)? else {
+            return Ok(None);
+        };
+        let shared = Arc::new(comments);
+        self.mem_cache.lock().put(episode_id, Arc::clone(&shared));
+        Ok(Some(shared))
+    }
+
+    fn store_episode_cache(&self, episode_id: i64, comments: Vec<DanmakuComment>) -> Arc<Vec<DanmakuComment>> {
+        if !comments.is_empty() {
+            let _ = self.db.put_danmaku_cache(episode_id, &comments, CACHE_TTL_SECS);
+        }
+        let shared = Arc::new(comments);
+        if !shared.is_empty() {
+            self.mem_cache.lock().put(episode_id, Arc::clone(&shared));
+        }
+        shared
     }
 
     pub fn resolve_base_url(cfg: &DanmakuSettings) -> String {
@@ -229,21 +266,15 @@ impl DanmakuService {
         force_refresh: bool,
     ) -> AppResult<DanmakuLoadedInfo> {
         let (comments, from_cache) = if !force_refresh {
-            if let Some(cached) = self.db.get_danmaku_cache(episode_id)? {
+            if let Some(cached) = self.get_or_load_cached(episode_id)? {
                 (cached, true)
             } else {
                 let fetched = self.fetch_comments_remote(cfg, episode_id).await?;
-                if !fetched.is_empty() {
-                    let _ = self.db.put_danmaku_cache(episode_id, &fetched, CACHE_TTL_SECS);
-                }
-                (fetched, false)
+                (self.store_episode_cache(episode_id, fetched), false)
             }
         } else {
             let fetched = self.fetch_comments_remote(cfg, episode_id).await?;
-            if !fetched.is_empty() {
-                let _ = self.db.put_danmaku_cache(episode_id, &fetched, CACHE_TTL_SECS);
-            }
-            (fetched, false)
+            (self.store_episode_cache(episode_id, fetched), false)
         };
 
         let rules = self.db.list_danmaku_filters()?;
@@ -275,14 +306,12 @@ impl DanmakuService {
 
     /// Background-preload an episode's danmaku comments into SQLite cache (T3.7).
     pub async fn preload_episode(&self, cfg: &DanmakuSettings, episode_id: i64) -> AppResult<usize> {
-        if let Some(cached) = self.db.get_danmaku_cache(episode_id)? {
+        if let Some(cached) = self.get_or_load_cached(episode_id)? {
             return Ok(cached.len());
         }
         let fetched = self.fetch_comments_remote(cfg, episode_id).await?;
         let count = fetched.len();
-        if count > 0 {
-            let _ = self.db.put_danmaku_cache(episode_id, &fetched, CACHE_TTL_SECS);
-        }
+        let _ = self.store_episode_cache(episode_id, fetched);
         Ok(count)
     }
 
@@ -294,7 +323,7 @@ impl DanmakuService {
         duration_sec: Option<f64>,
         bucket_count: usize,
     ) -> AppResult<Option<DanmakuHeatmapData>> {
-        let Some(comments) = self.db.get_danmaku_cache(episode_id)? else {
+        let Some(comments) = self.get_or_load_cached(episode_id)? else {
             return Ok(None);
         };
         Ok(Some(compute_heatmap_buckets(
@@ -313,7 +342,7 @@ impl DanmakuService {
         to_simplified: bool,
         max_count: usize,
     ) -> AppResult<Vec<DanmakuRenderItem>> {
-        let Some(comments) = self.db.get_danmaku_cache(episode_id)? else {
+        let Some(comments) = self.get_or_load_cached(episode_id)? else {
             return Ok(Vec::new());
         };
         let rules = self.db.list_danmaku_filters()?;

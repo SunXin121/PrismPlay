@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { useStackedEscape } from '@/components/Modal';
 import { Z_LAYERS } from '@/lib/zIndex';
-import { useApp } from '@/store/appStore';
+import { useCardEnv } from '@/store/appStore';
 import type { RateBadgeStyle } from '@/types';
 
 export interface VideoCardContextAction {
@@ -85,7 +85,7 @@ export const VideoCard: React.FC<VideoCardProps> = React.memo(({
   onRemove,
   contextActions,
 }) => {
-  const { settings, navigate, showToast } = useApp();
+  const { rateBadgeStyle: defaultRateBadgeStyle, navigate, showToast } = useCardEnv();
   const [useFallback, setUseFallback] = useState(false);
   const [imgError, setImgError] = useState(false);
   const [imgLoaded, setImgLoaded] = useState(false);
@@ -140,7 +140,7 @@ export const VideoCard: React.FC<VideoCardProps> = React.memo(({
   const effectiveSrc = useFallback && fallbackPosterUrl ? fallbackPosterUrl : posterUrl;
   const showImg = Boolean(effectiveSrc) && !imgError;
 
-  const styleRaw = rateBadgeStyle || settings.home?.rateBadgeStyle || 'flag';
+  const styleRaw = rateBadgeStyle || defaultRateBadgeStyle || 'flag';
   const effectiveBadgeStyle: RateBadgeStyle =
     styleRaw === 'default' || styleRaw === 'medal' || styleRaw === 'flag' ? styleRaw : 'flag';
 

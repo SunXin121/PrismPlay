@@ -18,7 +18,7 @@ import { useBatchSelection } from '@/hooks/useBatchSelection';
 import { useImmersivePlayer } from '@/hooks/useImmersivePlayer';
 import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
 import { buildLivePlayRecord } from '@/lib/playRecordService';
-import { useApp, useMpvState, useProxyStats } from '@/store/appStore';
+import { useApp, useMpvDiscreteState } from '@/store/appStore';
 import type { WebLiveSourceRecord, WebLiveStreamInfo } from '@/types';
 
 interface WebLivePageProps {
@@ -49,8 +49,7 @@ export const WebLivePage: React.FC<WebLivePageProps> = ({ initialPlatform, initi
     setHideNavigation,
     showToast,
   } = useApp();
-  const mpvState = useMpvState();
-  const proxyStats = useProxyStats();
+  const mpvState = useMpvDiscreteState();
   const [rooms, setRooms] = useState<WebLiveSourceRecord[]>([]);
   const [statusMap, setStatusMap] = useState<Record<string, WebLiveStreamInfo>>({});
   const [platformFilter, setPlatformFilter] = useState('all');
@@ -424,8 +423,6 @@ export const WebLivePage: React.FC<WebLivePageProps> = ({ initialPlatform, initi
               }
               episodeLabel={activeInfo?.qualities[activeQualityIdx]?.label}
               posterUrl={activeInfo?.cover}
-              mpvState={mpvState}
-              proxyStats={proxyStats}
               isCurrentMpv={isCurrentMpv}
               launching={launching}
               errorMessage={visibleMpvError}

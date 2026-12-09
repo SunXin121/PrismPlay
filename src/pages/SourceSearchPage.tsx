@@ -18,6 +18,7 @@ import { BatchActionBar } from '@/components/BatchActionBar';
 import { CapsuleSwitch } from '@/components/CapsuleSwitch';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { VideoCard } from '@/components/VideoCard';
+import { VirtualScrollableGrid } from '@/components/VirtualScrollableGrid';
 import { useBatchSelection } from '@/hooks/useBatchSelection';
 import {
   api,
@@ -1110,7 +1111,7 @@ export const SourceSearchPage: React.FC = () => {
         </div>
       ) : videos.length > 0 ? (
         <>
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-7 gap-4">
+          <VirtualScrollableGrid gridClassName="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-7 gap-4">
             {videos.map((item) => {
               const favKey = getCmsFavoriteKey(item);
               return (
@@ -1133,7 +1134,7 @@ export const SourceSearchPage: React.FC = () => {
                 />
               );
             })}
-          </div>
+          </VirtualScrollableGrid>
 
           {/* Infinite scroll sentinel & manual fallback */}
           <div ref={sentinelRef} className="pt-4 flex flex-col items-center justify-center gap-2">

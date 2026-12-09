@@ -948,8 +948,11 @@ async fn run_ipc_loop<R, W>(
                         }
                         "duration" => {
                             if let Some(d) = data.as_f64() {
+                                let became_known = (st.duration <= 0.0) != (d <= 0.0);
                                 st.duration = d;
-                                emit_now = true;
+                                if became_known {
+                                    emit_now = true;
+                                }
                             }
                         }
                         "pause" => {
@@ -1168,9 +1171,28 @@ async fn run_ipc_loop<R, W>(
             _ => {}
         }
 
-        if emit_now || last_emit.elapsed() >= STATE_EMIT_INTERVAL {
+        if emit_now {
             last_emit = Instant::now();
             let _ = app.emit("mpv:state", state.read().clone());
+        } else if last_emit.elapsed() >= STATE_EMIT_INTERVAL {
+            last_emit = Instant::now();
+            let tick_payload = {
+                let st = state.read();
+                if st.paused {
+                    None
+                } else {
+                    Some(json!({
+                        "timePos": st.time_pos,
+                        "duration": st.duration,
+                        "cacheDuration": st.cache_duration,
+                        "fps": st.video_params.fps,
+                        "videoBitrate": st.video_params.video_bitrate,
+                    }))
+                }
+            };
+            if let Some(tick) = tick_payload {
+                let _ = app.emit("mpv:tick", tick);
+            }
         }
         if emit_eof {
             let snap = state.read().clone();

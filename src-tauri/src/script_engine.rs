@@ -11,10 +11,12 @@ use base64::Engine;
 use parking_lot::Mutex;
 use reqwest::Client;
 use rquickjs::{CatchResultExt, CaughtError, Context, Function, Promise, Runtime, Value as JsValue};
+use ego_tree::{NodeId, NodeRef};
 use scraper::{ElementRef, Html, Node, Selector};
 use serde_json::{json, Value as JsonValue};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -161,35 +163,79 @@ impl RuntimeCache {
     }
 }
 
-/// Per-execution HTML DOM arena backed by `scraper::Html` so JS `ctx.html.load(html)` (cheerio style)
-/// queries real HTML5 parsed trees with full CSS selector support without re-parsing on every step.
+struct ParsedHtmlDoc {
+    html: Html,
+    handles: Vec<NodeId>,
+    handle_of: HashMap<NodeId, usize>,
+}
+
+impl ParsedHtmlDoc {
+    fn new(raw: &str) -> (Self, usize) {
+        let html = Html::parse_document(raw);
+        let root_id = html.root_element().id();
+        let mut handle_of = HashMap::with_capacity(64);
+        handle_of.insert(root_id, 0);
+        (
+            Self {
+                html,
+                handles: vec![root_id],
+                handle_of,
+            },
+            0,
+        )
+    }
+
+    #[inline]
+    fn intern(&mut self, id: NodeId) -> usize {
+        if let Some(&idx) = self.handle_of.get(&id) {
+            return idx;
+        }
+        let idx = self.handles.len();
+        self.handles.push(id);
+        self.handle_of.insert(id, idx);
+        idx
+    }
+
+    #[inline]
+    fn node_at(&self, idx: usize) -> Option<NodeRef<'_, Node>> {
+        let &id = self.handles.get(idx)?;
+        self.html.tree.get(id)
+    }
+
+    #[inline]
+    fn element_at(&self, idx: usize) -> Option<ElementRef<'_>> {
+        ElementRef::wrap(self.node_at(idx)?)
+    }
+}
+
+/// Per-execution HTML DOM arena backed by `scraper::Html` with O(1) `ego_tree::NodeId` handles
+/// so JS `ctx.html.load(html)` (cheerio style) never scans the DOM tree linearly.
 #[derive(Default)]
 struct HtmlArena {
-    docs: Vec<Html>,
+    docs: Vec<ParsedHtmlDoc>,
 }
 
 impl HtmlArena {
-    fn load(&mut self, html: &str) -> usize {
+    fn load(&mut self, html: &str) -> (usize, usize) {
         let id = self.docs.len();
-        self.docs.push(Html::parse_document(html));
-        id
-    }
-
-    fn node_idx_of(doc: &Html, el: ElementRef<'_>) -> Option<usize> {
-        let target = el.id();
-        doc.tree.nodes().position(|n| n.id() == target)
+        let (doc, root_idx) = ParsedHtmlDoc::new(html);
+        self.docs.push(doc);
+        (id, root_idx)
     }
 
     fn element_at(&self, doc_id: usize, idx: usize) -> Option<ElementRef<'_>> {
-        let doc = self.docs.get(doc_id)?;
-        let node = doc.tree.nodes().nth(idx)?;
-        ElementRef::wrap(node)
+        self.docs.get(doc_id)?.element_at(idx)
     }
 
-    fn select(&self, doc_id: usize, scope: &[usize], selector_str: &str) -> Result<Vec<usize>, String> {
+    fn select(
+        &mut self,
+        doc_id: usize,
+        scope: &[usize],
+        selector_str: &str,
+    ) -> Result<Vec<usize>, String> {
         let doc = self
             .docs
-            .get(doc_id)
+            .get_mut(doc_id)
             .ok_or_else(|| "HTML 文档句柄无效".to_string())?;
         let sel_clean = selector_str.trim();
         if sel_clean.is_empty() {
@@ -198,33 +244,33 @@ impl HtmlArena {
         let selector = Selector::parse(sel_clean)
             .map_err(|e| format!("无效的 CSS 选择器 `{sel_clean}`: {e:?}"))?;
 
-        let mut out = Vec::new();
-        let mut push_unique = |idx: usize| {
-            if !out.contains(&idx) {
-                out.push(idx);
-            }
-        };
+        let mut matched_ids: Vec<NodeId> = Vec::new();
+        let mut seen_ids: HashSet<NodeId> = HashSet::new();
 
         if scope.is_empty() {
-            for el in doc.select(&selector) {
-                if let Some(i) = Self::node_idx_of(doc, el) {
-                    push_unique(i);
+            for el in doc.html.select(&selector) {
+                let nid = el.id();
+                if seen_ids.insert(nid) {
+                    matched_ids.push(nid);
                 }
             }
         } else {
             for &s_idx in scope {
-                if let Some(parent) = self.element_at(doc_id, s_idx) {
+                let Some(&scope_nid) = doc.handles.get(s_idx) else {
+                    continue;
+                };
+                if let Some(parent) = doc.html.tree.get(scope_nid).and_then(ElementRef::wrap) {
                     for el in parent.select(&selector) {
-                        if let Some(i) = Self::node_idx_of(doc, el) {
-                            if i != s_idx {
-                                push_unique(i);
-                            }
+                        let nid = el.id();
+                        if nid != scope_nid && seen_ids.insert(nid) {
+                            matched_ids.push(nid);
                         }
                     }
                 }
             }
         }
-        Ok(out)
+
+        Ok(matched_ids.into_iter().map(|nid| doc.intern(nid)).collect())
     }
 
     fn dispatch(&mut self, req_json: &str) -> String {
@@ -247,12 +293,7 @@ impl HtmlArena {
         match op {
             "load" => {
                 let html = req.get("html").and_then(JsonValue::as_str).unwrap_or("");
-                let id = self.load(html);
-                let root_idx = self
-                    .docs
-                    .get(id)
-                    .and_then(|d| Self::node_idx_of(d, d.root_element()))
-                    .unwrap_or(0);
+                let (id, root_idx) = self.load(html);
                 json!({ "docId": id, "root": root_idx }).to_string()
             }
             "select" => {
@@ -266,7 +307,7 @@ impl HtmlArena {
                 let mut acc = String::new();
                 if nodes.is_empty() {
                     if let Some(doc) = self.docs.get(doc_id) {
-                        for t in doc.root_element().text() {
+                        for t in doc.html.root_element().text() {
                             acc.push_str(t);
                         }
                     }
@@ -285,7 +326,7 @@ impl HtmlArena {
                 let val = if let Some(&first) = nodes.first() {
                     self.element_at(doc_id, first).map(|el| el.inner_html())
                 } else {
-                    self.docs.get(doc_id).map(|d| d.root_element().html())
+                    self.docs.get(doc_id).map(|d| d.html.root_element().html())
                 };
                 json!({ "value": val }).to_string()
             }
@@ -293,7 +334,7 @@ impl HtmlArena {
                 let val = if let Some(&first) = nodes.first() {
                     self.element_at(doc_id, first).map(|el| el.html())
                 } else {
-                    self.docs.get(doc_id).map(|d| d.root_element().html())
+                    self.docs.get(doc_id).map(|d| d.html.root_element().html())
                 };
                 json!({ "value": val }).to_string()
             }
@@ -366,43 +407,45 @@ impl HtmlArena {
                         Err(e) => return json!({ "error": format!("无效选择器: {e:?}") }).to_string(),
                     }
                 };
-                let Some(doc) = self.docs.get(doc_id) else {
+                let Some(doc) = self.docs.get_mut(doc_id) else {
                     return json!({ "nodes": [] }).to_string();
                 };
-                let mut out = Vec::new();
+                let mut found_ids = Vec::new();
+                let mut seen = HashSet::new();
                 for &idx in &nodes {
-                    if let Some(el) = self.element_at(doc_id, idx) {
+                    if let Some(el) = doc.element_at(idx) {
                         for child in el.children() {
                             if let Some(cel) = ElementRef::wrap(child) {
                                 if selector.as_ref().is_none_or(|s| s.matches(&cel)) {
-                                    if let Some(ci) = Self::node_idx_of(doc, cel) {
-                                        if !out.contains(&ci) {
-                                            out.push(ci);
-                                        }
+                                    let nid = cel.id();
+                                    if seen.insert(nid) {
+                                        found_ids.push(nid);
                                     }
                                 }
                             }
                         }
                     }
                 }
+                let out: Vec<usize> = found_ids.into_iter().map(|nid| doc.intern(nid)).collect();
                 json!({ "nodes": out }).to_string()
             }
             "parent" => {
-                let Some(doc) = self.docs.get(doc_id) else {
+                let Some(doc) = self.docs.get_mut(doc_id) else {
                     return json!({ "nodes": [] }).to_string();
                 };
-                let mut out = Vec::new();
+                let mut found_ids = Vec::new();
+                let mut seen = HashSet::new();
                 for &idx in &nodes {
-                    if let Some(el) = self.element_at(doc_id, idx) {
+                    if let Some(el) = doc.element_at(idx) {
                         if let Some(p) = el.parent().and_then(ElementRef::wrap) {
-                            if let Some(pi) = Self::node_idx_of(doc, p) {
-                                if !out.contains(&pi) {
-                                    out.push(pi);
-                                }
+                            let nid = p.id();
+                            if seen.insert(nid) {
+                                found_ids.push(nid);
                             }
                         }
                     }
                 }
+                let out: Vec<usize> = found_ids.into_iter().map(|nid| doc.intern(nid)).collect();
                 json!({ "nodes": out }).to_string()
             }
             "closest" => {
@@ -411,24 +454,25 @@ impl HtmlArena {
                     Ok(s) => s,
                     Err(e) => return json!({ "error": format!("无效选择器: {e:?}") }).to_string(),
                 };
-                let Some(doc) = self.docs.get(doc_id) else {
+                let Some(doc) = self.docs.get_mut(doc_id) else {
                     return json!({ "nodes": [] }).to_string();
                 };
-                let mut out = Vec::new();
+                let mut found_ids = Vec::new();
+                let mut seen = HashSet::new();
                 for &idx in &nodes {
-                    let mut cur = self.element_at(doc_id, idx);
+                    let mut cur = doc.element_at(idx);
                     while let Some(el) = cur {
                         if selector.matches(&el) {
-                            if let Some(ci) = Self::node_idx_of(doc, el) {
-                                if !out.contains(&ci) {
-                                    out.push(ci);
-                                }
+                            let nid = el.id();
+                            if seen.insert(nid) {
+                                found_ids.push(nid);
                             }
                             break;
                         }
                         cur = el.parent().and_then(ElementRef::wrap);
                     }
                 }
+                let out: Vec<usize> = found_ids.into_iter().map(|nid| doc.intern(nid)).collect();
                 json!({ "nodes": out }).to_string()
             }
             "next" | "prev" => {
@@ -441,12 +485,13 @@ impl HtmlArena {
                         Err(e) => return json!({ "error": format!("无效选择器: {e:?}") }).to_string(),
                     }
                 };
-                let Some(doc) = self.docs.get(doc_id) else {
+                let Some(doc) = self.docs.get_mut(doc_id) else {
                     return json!({ "nodes": [] }).to_string();
                 };
-                let mut out = Vec::new();
+                let mut found_ids = Vec::new();
+                let mut seen = HashSet::new();
                 for &idx in &nodes {
-                    if let Some(node) = doc.tree.nodes().nth(idx) {
+                    if let Some(node) = doc.node_at(idx) {
                         let mut sib = if op == "next" {
                             node.next_sibling()
                         } else {
@@ -456,10 +501,9 @@ impl HtmlArena {
                             if matches!(s.value(), Node::Element(_)) {
                                 if let Some(sel_el) = ElementRef::wrap(s) {
                                     if selector.as_ref().is_none_or(|se| se.matches(&sel_el)) {
-                                        if let Some(si) = Self::node_idx_of(doc, sel_el) {
-                                            if !out.contains(&si) {
-                                                out.push(si);
-                                            }
+                                        let nid = sel_el.id();
+                                        if seen.insert(nid) {
+                                            found_ids.push(nid);
                                         }
                                     }
                                 }
@@ -473,6 +517,7 @@ impl HtmlArena {
                         }
                     }
                 }
+                let out: Vec<usize> = found_ids.into_iter().map(|nid| doc.intern(nid)).collect();
                 json!({ "nodes": out }).to_string()
             }
             "siblings" => {
@@ -485,23 +530,24 @@ impl HtmlArena {
                         Err(e) => return json!({ "error": format!("无效选择器: {e:?}") }).to_string(),
                     }
                 };
-                let Some(doc) = self.docs.get(doc_id) else {
+                let Some(doc) = self.docs.get_mut(doc_id) else {
                     return json!({ "nodes": [] }).to_string();
                 };
-                let mut out = Vec::new();
+                let mut found_ids = Vec::new();
+                let mut seen = HashSet::new();
                 for &idx in &nodes {
-                    if let Some(el) = self.element_at(doc_id, idx) {
+                    if let Some(el) = doc.element_at(idx) {
+                        let self_id = el.id();
                         if let Some(parent) = el.parent() {
                             for child in parent.children() {
-                                if child.id() == el.id() {
+                                if child.id() == self_id {
                                     continue;
                                 }
                                 if let Some(cel) = ElementRef::wrap(child) {
                                     if selector.as_ref().is_none_or(|se| se.matches(&cel)) {
-                                        if let Some(ci) = Self::node_idx_of(doc, cel) {
-                                            if !out.contains(&ci) {
-                                                out.push(ci);
-                                            }
+                                        let nid = cel.id();
+                                        if seen.insert(nid) {
+                                            found_ids.push(nid);
                                         }
                                     }
                                 }
@@ -509,6 +555,7 @@ impl HtmlArena {
                         }
                     }
                 }
+                let out: Vec<usize> = found_ids.into_iter().map(|nid| doc.intern(nid)).collect();
                 json!({ "nodes": out }).to_string()
             }
             _ => json!({ "error": format!("未知 HTML 操作: {op}") }).to_string(),
@@ -520,10 +567,23 @@ impl HtmlArena {
 /// `ctx.log`, `ctx.utils`, `ctx.config`, `ctx.json`, `ctx.runtime`, plus Web-like `URL` / `URLSearchParams` / `atob` / `btoa` / `console`.
 const SCRIPT_BOOTSTRAP_JS: &str = include_str!("script_engine_bootstrap.js");
 
+const SOURCES_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
+const MAX_HOOKS_CACHE_ENTRIES: usize = 512;
+
+fn hash_script_code(code: &str) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    code.hash(&mut hasher);
+    hasher.finish()
+}
+
+type CachedSourcesEntry = (i64, u64, Vec<ScriptSourceDescriptor>, Instant);
+
 pub struct ScriptEngineService {
     http: Client,
     allow_private_fetch: bool,
     cache: Arc<Mutex<RuntimeCache>>,
+    hooks_cache: Mutex<HashMap<u64, Vec<String>>>,
+    sources_cache: Mutex<HashMap<String, CachedSourcesEntry>>,
 }
 
 impl ScriptEngineService {
@@ -548,21 +608,35 @@ impl ScriptEngineService {
             http,
             allow_private_fetch,
             cache: Arc::new(Mutex::new(RuntimeCache::default())),
+            hooks_cache: Mutex::new(HashMap::new()),
+            sources_cache: Mutex::new(HashMap::new()),
         })
     }
 
     pub fn clear_cache_all(&self) {
         self.cache.lock().clear_all();
+        self.sources_cache.lock().clear();
     }
 
     pub fn clear_cache_for_script(&self, script_id: &str) {
         let prefix = format!("source-script-cache:{script_id}:");
         self.cache.lock().clear_prefix(&prefix);
+        self.sources_cache.lock().remove(script_id);
     }
 
-    /// Quickly inspect which of the 5 `SOURCE_SCRIPT.md` hooks a script defines (with 300ms sandbox budget).
+    /// Quickly inspect which of the 5 `SOURCE_SCRIPT.md` hooks a script defines (memoized by code hash).
     pub fn detect_hooks(&self, code: &str) -> Vec<String> {
-        detect_script_hooks_sync(code)
+        let code_hash = hash_script_code(code);
+        if let Some(cached) = self.hooks_cache.lock().get(&code_hash).cloned() {
+            return cached;
+        }
+        let detected = detect_script_hooks_sync(code);
+        let mut guard = self.hooks_cache.lock();
+        if guard.len() >= MAX_HOOKS_CACHE_ENTRIES {
+            guard.clear();
+        }
+        guard.insert(code_hash, detected.clone());
+        detected
     }
 
     /// Execute a hook (`getSources` / `search` / `recommend` / `detail` / `resolvePlayUrl`) inside
@@ -631,13 +705,35 @@ impl ScriptEngineService {
         &self,
         script: &SourceScriptRecord,
     ) -> AppResult<Vec<ScriptSourceDescriptor>> {
+        let code_hash = hash_script_code(&script.code);
+        let now = Instant::now();
+        if let Some((upd, h, list, exp)) = self.sources_cache.lock().get(&script.id) {
+            if *upd == script.updated_at && *h == code_hash && *exp > now {
+                return Ok(list.clone());
+            }
+        }
         let res = self.execute_hook(script, "getSources", json!({}), None, None).await;
         if !res.ok {
             return Err(AppError::msg(
                 res.error.unwrap_or_else(|| "getSources 执行失败".to_string()),
             ));
         }
-        Ok(normalize_script_sources(res.result.as_ref()))
+        let parsed = normalize_script_sources(res.result.as_ref());
+        let mut guard = self.sources_cache.lock();
+        if guard.len() > 256 {
+            let cutoff = Instant::now();
+            guard.retain(|_, (_, _, _, exp)| *exp > cutoff);
+        }
+        guard.insert(
+            script.id.clone(),
+            (
+                script.updated_at,
+                code_hash,
+                parsed.clone(),
+                Instant::now() + SOURCES_CACHE_TTL,
+            ),
+        );
+        Ok(parsed)
     }
 
     pub async fn search(

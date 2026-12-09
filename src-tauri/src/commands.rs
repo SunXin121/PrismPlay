@@ -72,7 +72,7 @@ pub async fn quark_open_share_unified(
     passcode: Option<String>,
     title: Option<String>,
 ) -> AppResult<UnifiedPlaySession> {
-    let settings = state.db.load_settings()?;
+    let settings = state.db.load_settings_arc()?;
     let info = state
         .quark
         .open_share_session(
@@ -90,7 +90,7 @@ pub async fn quark_get_session_unified(
     state: State<'_, AppState>,
     session_id: String,
 ) -> AppResult<UnifiedPlaySession> {
-    let settings = state.db.load_settings()?;
+    let settings = state.db.load_settings_arc()?;
     let session = state
         .quark
         .resolve_session(&session_id, &settings.quark.cookie)
@@ -107,7 +107,7 @@ pub async fn quark_transfer_share(
     passcode: Option<String>,
     save_path: Option<String>,
 ) -> AppResult<QuarkTransferResult> {
-    let settings = state.db.load_settings()?;
+    let settings = state.db.load_settings_arc()?;
     let target = save_path
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| settings.quark.save_path.clone());
@@ -129,7 +129,7 @@ pub async fn quark_get_episode_qualities(
     episode_index: usize,
     file_fid: Option<String>,
 ) -> AppResult<Vec<QuarkPlayUrlItem>> {
-    let settings = state.db.load_settings()?;
+    let settings = state.db.load_settings_arc()?;
     let (_, _, saved_fid) = state
         .quark
         .ensure_episode_saved_with_fid(
@@ -157,7 +157,7 @@ pub async fn quark_download_subtitle(
     session_id: String,
     subtitle_fid: String,
 ) -> AppResult<String> {
-    let settings = state.db.load_settings()?;
+    let settings = state.db.load_settings_arc()?;
     let path = state
         .quark
         .download_subtitle_to_cache(
@@ -184,7 +184,7 @@ pub async fn play_quark_episode(
     auto_load_subtitles: Option<bool>,
     display_title: Option<String>,
 ) -> AppResult<StartPlayResponse> {
-    let settings = state.db.load_settings()?;
+    let settings = state.db.load_settings_arc()?;
     if !settings.quark.enabled || settings.quark.cookie.trim().is_empty() {
         return Err(AppError::msg("夸克网盘未配置或未启用，请先在设置页填写 Cookie"));
     }
@@ -520,7 +520,7 @@ pub async fn pansou_search(
     cloud_types: Option<Vec<String>>,
     refresh: Option<bool>,
 ) -> AppResult<PansouSearchResult> {
-    let settings = state.db.load_settings()?;
+    let settings = state.db.load_settings_arc()?;
     if !settings.pansou.enabled {
         return Err(AppError::msg("PanSou 盘搜已在设置中关闭"));
     }
@@ -564,7 +564,7 @@ pub async fn danmaku_search(
     state: State<'_, AppState>,
     keyword: String,
 ) -> AppResult<Vec<DanmakuAnime>> {
-    let settings = state.db.load_settings()?;
+    let settings = state.db.load_settings_arc()?;
     state.danmaku.search_anime(&settings.danmaku, &keyword).await
 }
 
@@ -573,7 +573,7 @@ pub async fn danmaku_match(
     state: State<'_, AppState>,
     file_name: String,
 ) -> AppResult<Vec<DanmakuMatchItem>> {
-    let settings = state.db.load_settings()?;
+    let settings = state.db.load_settings_arc()?;
     state.danmaku.match_anime(&settings.danmaku, &file_name).await
 }
 
@@ -582,7 +582,7 @@ pub async fn danmaku_get_episodes(
     state: State<'_, AppState>,
     anime_id: i64,
 ) -> AppResult<DanmakuEpisodesPayload> {
-    let settings = state.db.load_settings()?;
+    let settings = state.db.load_settings_arc()?;
     let (anime_title, episodes) = state
         .danmaku
         .get_episodes(&settings.danmaku, anime_id)
@@ -696,6 +696,7 @@ pub async fn danmaku_clear_cache(
     state: State<'_, AppState>,
     expired_only: Option<bool>,
 ) -> AppResult<usize> {
+    state.danmaku.clear_mem_cache();
     state.db.clear_danmaku_cache(expired_only.unwrap_or(false))
 }
 
@@ -716,7 +717,7 @@ pub async fn tmdb_trending(
     time_window: Option<String>,
     page: Option<i32>,
 ) -> AppResult<TmdbPagedResult> {
-    let settings = state.db.load_settings()?;
+    let settings = state.db.load_settings_arc()?;
     state
         .tmdb
         .trending(
@@ -733,7 +734,7 @@ pub async fn tmdb_upcoming(
     state: State<'_, AppState>,
     page: Option<i32>,
 ) -> AppResult<TmdbPagedResult> {
-    let settings = state.db.load_settings()?;
+    let settings = state.db.load_settings_arc()?;
     state
         .tmdb
         .upcoming_movies(&settings.tmdb, page.unwrap_or(1))
@@ -750,7 +751,7 @@ pub async fn tmdb_discover(
     year: Option<String>,
     region: Option<String>,
 ) -> AppResult<TmdbPagedResult> {
-    let settings = state.db.load_settings()?;
+    let settings = state.db.load_settings_arc()?;
     state
         .tmdb
         .discover(
@@ -772,7 +773,7 @@ pub async fn tmdb_search(
     media_type: Option<String>,
     page: Option<i32>,
 ) -> AppResult<TmdbPagedResult> {
-    let settings = state.db.load_settings()?;
+    let settings = state.db.load_settings_arc()?;
     state
         .tmdb
         .search(
@@ -790,7 +791,7 @@ pub async fn tmdb_detail(
     media_type: String,
     id: i64,
 ) -> AppResult<TmdbDetail> {
-    let settings = state.db.load_settings()?;
+    let settings = state.db.load_settings_arc()?;
     state.tmdb.detail(&settings.tmdb, &media_type, id).await
 }
 
@@ -800,7 +801,7 @@ pub async fn tmdb_season_episodes(
     tv_id: i64,
     season_number: i32,
 ) -> AppResult<Vec<TmdbEpisode>> {
-    let settings = state.db.load_settings()?;
+    let settings = state.db.load_settings_arc()?;
     state
         .tmdb
         .season_episodes(&settings.tmdb, tv_id, season_number)

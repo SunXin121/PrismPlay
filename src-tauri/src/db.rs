@@ -7,10 +7,12 @@ use crate::models::{
     SkipConfig, SourceScriptRecord, VideoSourceConfig, WebLiveSourceRecord,
 };
 use chrono::Utc;
-use parking_lot::ReentrantMutex;
+use parking_lot::{ReentrantMutex, RwLock};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 use tracing::{info, warn};
 
@@ -80,6 +82,8 @@ const MIGRATIONS: &[Migration] = &[
 pub struct Database {
     conn: ReentrantMutex<Connection>,
     path: Option<PathBuf>,
+    settings_cache: RwLock<Option<Arc<AppSettings>>>,
+    savepoint_depth: AtomicUsize,
 }
 
 impl Database {
@@ -97,6 +101,8 @@ impl Database {
         let db = Self {
             conn: ReentrantMutex::new(conn),
             path: Some(path.to_path_buf()),
+            settings_cache: RwLock::new(None),
+            savepoint_depth: AtomicUsize::new(0),
         };
         db.run_migrations()?;
         Ok(db)
@@ -109,6 +115,8 @@ impl Database {
         let db = Self {
             conn: ReentrantMutex::new(conn),
             path: None,
+            settings_cache: RwLock::new(None),
+            savepoint_depth: AtomicUsize::new(0),
         };
         db.run_migrations()?;
         Ok(db)
@@ -119,6 +127,8 @@ impl Database {
         let db = Self {
             conn: ReentrantMutex::new(conn),
             path: None,
+            settings_cache: RwLock::new(None),
+            savepoint_depth: AtomicUsize::new(0),
         };
         db.run_migrations()?;
         Ok(db)
@@ -132,8 +142,18 @@ impl Database {
             !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
             "savepoint name must be ASCII alphanumeric/underscore"
         );
+        struct SavepointGuard<'a>(&'a Database);
+        impl Drop for SavepointGuard<'_> {
+            fn drop(&mut self) {
+                self.0.savepoint_depth.fetch_sub(1, Ordering::AcqRel);
+                *self.0.settings_cache.write() = None;
+            }
+        }
+
         let sp = format!("sp_{name}");
         let conn = self.conn.lock();
+        self.savepoint_depth.fetch_add(1, Ordering::AcqRel);
+        let _guard = SavepointGuard(self);
         conn.execute_batch(&format!("SAVEPOINT {sp};"))?;
         match f() {
             Ok(val) => {
@@ -864,6 +884,7 @@ impl Database {
 
     /// Factory reset all user data and settings cleanly inside a nestable SQLite savepoint.
     pub fn factory_reset(&self, keep_downloads: bool) -> AppResult<()> {
+        *self.settings_cache.write() = None;
         self.in_savepoint("factory_reset", || {
             let conn = self.conn.lock();
             Self::clear_user_tables(&conn, keep_downloads)
@@ -902,7 +923,25 @@ impl Database {
         Ok(())
     }
 
+    /// Zero-copy settings snapshot backed by in-memory `Arc<AppSettings>` cache (~15 ns on hit).
+    pub fn load_settings_arc(&self) -> AppResult<Arc<AppSettings>> {
+        if self.savepoint_depth.load(Ordering::Acquire) == 0 {
+            if let Some(cached) = self.settings_cache.read().as_ref() {
+                return Ok(Arc::clone(cached));
+            }
+        }
+        let fresh = Arc::new(self.load_settings_uncached()?);
+        if self.savepoint_depth.load(Ordering::Acquire) == 0 {
+            *self.settings_cache.write() = Some(Arc::clone(&fresh));
+        }
+        Ok(fresh)
+    }
+
     pub fn load_settings(&self) -> AppResult<AppSettings> {
+        Ok((*self.load_settings_arc()?).clone())
+    }
+
+    fn load_settings_uncached(&self) -> AppResult<AppSettings> {
         let conn = self.conn.lock();
         let raw: Option<String> = conn
             .query_row(
@@ -976,6 +1015,12 @@ impl Database {
              ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
             params![json_str, now],
         )?;
+        drop(conn);
+        if self.savepoint_depth.load(Ordering::Acquire) == 0 {
+            *self.settings_cache.write() = Some(Arc::new(settings.clone()));
+        } else {
+            *self.settings_cache.write() = None;
+        }
         Ok(())
     }
 
@@ -1585,12 +1630,20 @@ impl Database {
              ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
             params![k, value, now],
         )?;
+        drop(conn);
+        if k == KV_CUSTOM_CATEGORIES {
+            *self.settings_cache.write() = None;
+        }
         Ok(())
     }
 
     pub fn delete_global_kv(&self, key: &str) -> AppResult<()> {
         let conn = self.conn.lock();
         conn.execute("DELETE FROM global_kv WHERE key = ?1", params![key])?;
+        drop(conn);
+        if key == KV_CUSTOM_CATEGORIES {
+            *self.settings_cache.write() = None;
+        }
         Ok(())
     }
 

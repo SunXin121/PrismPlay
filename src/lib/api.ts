@@ -122,7 +122,7 @@ export function getErrorMessage(err: unknown, fallback = '操作失败'): string
 
 export function buildTmdbImageUrl(
   path: string | null | undefined,
-  size: 'w185' | 'w300' | 'w342' | 'w500' | 'w780' | 'w1280' | 'original' = 'w500',
+  size: 'w185' | 'w300' | 'w342' | 'w500' | 'w780' | 'w1280' | 'original' = 'w342',
   imageBaseUrl = 'https://image.tmdb.org'
 ): string {
   if (!path) return '';

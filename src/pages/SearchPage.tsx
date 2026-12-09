@@ -249,12 +249,103 @@ export const SearchPage: React.FC<SearchPageProps> = ({
     };
   }, []);
 
-  // Subscribe to Tauri streaming `search:event`
+  // Subscribe to Tauri streaming `search:event` with 64ms frame-coalesced state flushing
   useEffect(() => {
-    return subscribeTauriEvent<SearchStreamEvent>('search:event', (payload) => {
+    let pendingItems: CmsVideoItem[] = [];
+    let pendingWeights: Record<string, number> | null = null;
+    const pendingProgress = new Map<string, SourceProgressEntry>();
+    let pendingStats: {
+      totalSources: number;
+      completedSources: number;
+      failedSources: number;
+      durationMs?: number;
+      cancelled?: boolean;
+    } | null = null;
+    let pendingStreamingDone = false;
+    let flushTimer: number | null = null;
+
+    const flushPending = () => {
+      flushTimer = null;
+      if (pendingStats) {
+        const st = pendingStats;
+        pendingStats = null;
+        setStreamStats((prev) => ({
+          ...prev,
+          totalSources: st.totalSources,
+          completedSources: st.completedSources,
+          failedSources: st.failedSources,
+          ...(st.durationMs !== undefined ? { durationMs: st.durationMs } : {}),
+          ...(st.cancelled !== undefined ? { cancelled: st.cancelled } : {}),
+        }));
+      }
+      if (pendingWeights) {
+        const w = pendingWeights;
+        pendingWeights = null;
+        setSourceWeights((prev) => ({ ...prev, ...w }));
+      }
+      if (pendingProgress.size > 0) {
+        const batch = Array.from(pendingProgress.values());
+        pendingProgress.clear();
+        setSourceProgress((prev) => {
+          const next = [...prev];
+          const indexByKey = new Map<string, number>();
+          for (let i = 0; i < next.length; i++) {
+            indexByKey.set(next[i].sourceKey, i);
+          }
+          for (const entry of batch) {
+            const idx = indexByKey.get(entry.sourceKey);
+            if (idx !== undefined) {
+              const old = next[idx];
+              next[idx] =
+                entry.status === 'ok'
+                  ? { ...entry, count: old.count + entry.count }
+                  : old;
+            } else {
+              indexByKey.set(entry.sourceKey, next.length);
+              next.push(entry);
+            }
+          }
+          return next;
+        });
+      }
+      if (pendingItems.length > 0) {
+        const fresh = pendingItems;
+        pendingItems = [];
+        setSourceResults((prev) => [...prev, ...fresh]);
+      }
+      if (pendingStreamingDone) {
+        pendingStreamingDone = false;
+        setSourceStreaming(false);
+      }
+    };
+
+    const scheduleFlush = (immediate = false) => {
+      if (immediate) {
+        if (flushTimer !== null) {
+          window.clearTimeout(flushTimer);
+          flushTimer = null;
+        }
+        flushPending();
+        return;
+      }
+      if (flushTimer === null) {
+        flushTimer = window.setTimeout(flushPending, 64);
+      }
+    };
+
+    const unsub = subscribeTauriEvent<SearchStreamEvent>('search:event', (payload) => {
       if (!payload || payload.searchId !== activeSearchIdRef.current) return;
 
       if (payload.kind === 'started') {
+        if (flushTimer !== null) {
+          window.clearTimeout(flushTimer);
+          flushTimer = null;
+        }
+        pendingItems = [];
+        pendingWeights = null;
+        pendingProgress.clear();
+        pendingStats = null;
+        pendingStreamingDone = false;
         setStreamStats({
           totalSources: payload.totalSources,
           completedSources: 0,
@@ -265,81 +356,69 @@ export const SearchPage: React.FC<SearchPageProps> = ({
         });
         setSourceStreaming(payload.totalSources > 0);
       } else if (payload.kind === 'source_result') {
-        setStreamStats((prev) => ({
-          ...prev,
+        pendingStats = {
           totalSources: payload.totalSources,
           completedSources: payload.completedSources,
           failedSources: payload.failedSources,
-        }));
-        setSourceWeights((prev) =>
-          prev[payload.sourceKey] === payload.weight
-            ? prev
-            : { ...prev, [payload.sourceKey]: payload.weight }
-        );
-        setSourceProgress((prev) => {
-          const idx = prev.findIndex((p) => p.sourceKey === payload.sourceKey);
-          const nextEntry: SourceProgressEntry = {
+        };
+        if (!pendingWeights) pendingWeights = {};
+        pendingWeights[payload.sourceKey] = payload.weight;
+
+        const prevProg = pendingProgress.get(payload.sourceKey);
+        pendingProgress.set(payload.sourceKey, {
+          sourceKey: payload.sourceKey,
+          sourceName: payload.sourceName,
+          sourceKind: payload.sourceKind,
+          status: 'ok',
+          count: (prevProg ? prevProg.count : 0) + payload.items.length,
+          latencyMs: payload.latencyMs,
+        });
+
+        for (const item of payload.items) {
+          const k = `${item.source}+${item.id}`;
+          if (!seenItemKeysRef.current.has(k)) {
+            seenItemKeysRef.current.add(k);
+            pendingItems.push(item);
+          }
+        }
+        scheduleFlush(false);
+      } else if (payload.kind === 'source_error') {
+        pendingStats = {
+          totalSources: payload.totalSources,
+          completedSources: payload.completedSources,
+          failedSources: payload.failedSources,
+        };
+        if (!pendingProgress.has(payload.sourceKey)) {
+          pendingProgress.set(payload.sourceKey, {
             sourceKey: payload.sourceKey,
             sourceName: payload.sourceName,
             sourceKind: payload.sourceKind,
-            status: 'ok',
-            count: (idx >= 0 ? prev[idx].count : 0) + payload.items.length,
+            status: 'error',
+            count: 0,
             latencyMs: payload.latencyMs,
-          };
-          if (idx >= 0) {
-            const copy = [...prev];
-            copy[idx] = nextEntry;
-            return copy;
-          }
-          return [...prev, nextEntry];
-        });
-        if (payload.items.length > 0) {
-          const fresh: CmsVideoItem[] = [];
-          for (const item of payload.items) {
-            const k = `${item.source}+${item.id}`;
-            if (!seenItemKeysRef.current.has(k)) {
-              seenItemKeysRef.current.add(k);
-              fresh.push(item);
-            }
-          }
-          if (fresh.length > 0) {
-            setSourceResults((prev) => [...prev, ...fresh]);
-          }
+            error: payload.error,
+          });
         }
-      } else if (payload.kind === 'source_error') {
-        setStreamStats((prev) => ({
-          ...prev,
-          totalSources: payload.totalSources,
-          completedSources: payload.completedSources,
-          failedSources: payload.failedSources,
-        }));
-        setSourceProgress((prev) => {
-          if (prev.some((p) => p.sourceKey === payload.sourceKey)) return prev;
-          return [
-            ...prev,
-            {
-              sourceKey: payload.sourceKey,
-              sourceName: payload.sourceName,
-              sourceKind: payload.sourceKind,
-              status: 'error',
-              count: 0,
-              latencyMs: payload.latencyMs,
-              error: payload.error,
-            },
-          ];
-        });
+        scheduleFlush(false);
       } else if (payload.kind === 'done') {
-        setSourceStreaming(false);
-        setStreamStats((prev) => ({
-          ...prev,
+        pendingStats = {
           totalSources: payload.totalSources,
           completedSources: payload.completedSources,
           failedSources: payload.failedSources,
           durationMs: payload.durationMs,
           cancelled: payload.cancelled,
-        }));
+        };
+        pendingStreamingDone = true;
+        scheduleFlush(true);
       }
     });
+
+    return () => {
+      if (flushTimer !== null) {
+        window.clearTimeout(flushTimer);
+      }
+      unsub();
+    };
   }, []);
 
   // Compute OpenCC simplified/traditional variants for current query
@@ -367,29 +446,41 @@ export const SearchPage: React.FC<SearchPageProps> = ({
     };
   }, [submitted, openccEnabled]);
 
-  // Lazily convert incoming Chinese titles to simplified for unified OpenCC aggregation & exactSearch
+  // Incrementally convert newly arrived Chinese titles via OpenCC without cancelling in-flight batches
+  const openccInflightRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (!openccEnabled || sourceResults.length === 0) return;
-    const missing = sourceResults
-      .map((r) => r.title)
-      .filter((t) => t && /[\u4e00-\u9fff]/.test(t) && simpTitleMap[t] === undefined);
-    if (missing.length === 0) return;
-    const uniq = Array.from(new Set(missing));
-    let cancelled = false;
-    (async () => {
-      const entries = await Promise.all(
-        uniq.map(async (t) => [t, await toSimplified(t)] as const)
-      );
-      if (cancelled) return;
+    const uniq: string[] = [];
+    for (let i = 0; i < sourceResults.length; i++) {
+      const t = sourceResults[i].title;
+      if (
+        t &&
+        simpTitleMap[t] === undefined &&
+        !openccInflightRef.current.has(t) &&
+        /[\u4e00-\u9fff]/.test(t)
+      ) {
+        openccInflightRef.current.add(t);
+        uniq.push(t);
+      }
+    }
+    if (uniq.length === 0) return;
+
+    void Promise.all(
+      uniq.map(async (t) => {
+        try {
+          return [t, await toSimplified(t)] as const;
+        } finally {
+          openccInflightRef.current.delete(t);
+        }
+      })
+    ).then((entries) => {
+      if (entries.length === 0) return;
       setSimpTitleMap((prev) => {
         const next = { ...prev };
         for (const [k, v] of entries) next[k] = v;
         return next;
       });
-    })();
-    return () => {
-      cancelled = true;
-    };
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openccEnabled, sourceResults.length]);
 

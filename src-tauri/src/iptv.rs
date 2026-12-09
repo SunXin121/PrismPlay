@@ -21,7 +21,7 @@ use reqwest::Client;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use url::Url;
 
@@ -44,7 +44,7 @@ pub struct IptvService {
     private_client: Client,
     public_probe_client: Client,
     private_probe_client: Client,
-    epg_mem: RwLock<HashMap<String, (i64, EpgMap)>>,
+    epg_mem: RwLock<HashMap<String, (i64, Arc<EpgMap>)>>,
 }
 
 impl IptvService {
@@ -207,7 +207,7 @@ impl IptvService {
         let mut src = db
             .get_iptv_source(key)?
             .ok_or_else(|| AppError::msg(format!("未找到 IPTV 直播源: {key}")))?;
-        let settings = db.load_settings()?;
+        let settings = db.load_settings_arc()?;
         let default_ua = if src.ua.trim().is_empty() {
             settings.live.default_ua.as_str()
         } else {
@@ -300,7 +300,7 @@ impl IptvService {
     ) -> AppResult<IptvChannelsPayload> {
         if !force_refresh {
             if let Some((json, updated_at)) = db.get_iptv_channels_cache(key)? {
-                let settings = db.load_settings()?;
+                let settings = db.load_settings_arc()?;
                 let ttl = (settings.live.refresh_interval_hours.max(1) as i64) * 3600;
                 if Utc::now().timestamp() - updated_at < ttl {
                     if let Ok(payload) = serde_json::from_str::<IptvChannelsPayload>(&json) {
@@ -376,21 +376,22 @@ impl IptvService {
         epg_url: &str,
         ua: &str,
         force: bool,
-    ) -> AppResult<EpgMap> {
+    ) -> AppResult<Arc<EpgMap>> {
         let url = epg_url.trim();
         if url.is_empty() {
-            return Ok(HashMap::new());
+            return Ok(Arc::new(HashMap::new()));
         }
         let now = Utc::now().timestamp();
         if !force {
             if let Some((ts, map)) = self.epg_mem.read().get(url) {
                 if now - *ts < EPG_CACHE_TTL_SECS {
-                    return Ok(map.clone());
+                    return Ok(Arc::clone(map));
                 }
             }
             if let Some((json, ts)) = db.get_epg_cache(url)? {
                 if now - ts < EPG_CACHE_TTL_SECS {
                     if let Ok(map) = serde_json::from_str::<EpgMap>(&json) {
+                        let shared = Arc::new(map);
                         let mut guard = self.epg_mem.write();
                         while guard.len() >= 4 {
                             if let Some(oldest) = guard
@@ -403,8 +404,8 @@ impl IptvService {
                                 break;
                             }
                         }
-                        guard.insert(url.to_string(), (ts, map.clone()));
-                        return Ok(map);
+                        guard.insert(url.to_string(), (ts, Arc::clone(&shared)));
+                        return Ok(shared);
                     }
                 }
             }
@@ -441,6 +442,7 @@ impl IptvService {
         if let Ok(json) = serde_json::to_string(&map) {
             let _ = db.save_epg_cache(url, &json, now);
         }
+        let shared = Arc::new(map);
         {
             let mut guard = self.epg_mem.write();
             while guard.len() >= 4 {
@@ -454,9 +456,9 @@ impl IptvService {
                     break;
                 }
             }
-            guard.insert(url.to_string(), (now, map.clone()));
+            guard.insert(url.to_string(), (now, Arc::clone(&shared)));
         }
-        Ok(map)
+        Ok(shared)
     }
 
     pub async fn query_epg(
@@ -468,13 +470,13 @@ impl IptvService {
         date_ymd: Option<&str>,
         force: bool,
     ) -> AppResult<EpgChannelSchedule> {
-        let settings = db.load_settings()?;
+        let settings = db.load_settings_arc()?;
         let map = match self
             .load_epg_map(db, epg_url, &settings.live.default_ua, force)
             .await
         {
             Ok(m) => m,
-            Err(_) if !force => HashMap::new(),
+            Err(_) if !force => Arc::new(HashMap::new()),
             Err(e) => return Err(e),
         };
 
@@ -511,7 +513,14 @@ impl IptvService {
         if let Some(ymd) = date_ymd.filter(|s| !s.trim().is_empty()) {
             let clean = ymd.replace('-', "");
             if clean.len() == 8 {
-                programs.retain(|p| p.start.replace('-', "").starts_with(&clean));
+                let c_bytes = clean.as_bytes();
+                let dashed = format!(
+                    "{}-{}-{}",
+                    &clean[0..4],
+                    &clean[4..6],
+                    &clean[6..8]
+                );
+                programs.retain(|p| p.start.starts_with(&dashed) || p.start.as_bytes().starts_with(c_bytes));
             }
         }
         programs.sort_by_key(|p| p.start_ts);

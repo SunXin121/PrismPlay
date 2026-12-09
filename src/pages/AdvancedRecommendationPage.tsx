@@ -3,6 +3,7 @@ import { Loader2, RefreshCw, Settings, Sparkles } from 'lucide-react';
 import { BackToTopButton } from '@/components/BackToTopButton';
 import { CapsuleSwitch } from '@/components/CapsuleSwitch';
 import { VideoCard } from '@/components/VideoCard';
+import { VirtualScrollableGrid } from '@/components/VirtualScrollableGrid';
 import {
   api,
   getErrorMessage,
@@ -331,7 +332,7 @@ export const AdvancedRecommendationPage: React.FC<AdvancedRecommendationPageProp
             </div>
           ) : (
             <>
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-7 gap-4">
+              <VirtualScrollableGrid gridClassName="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-7 gap-4">
                 {items.map((item) => {
                   const favKey = getCmsFavoriteKey(item);
                   const fallback = buildCmsFallbackPosterUrl(item.poster, proxyPort, item.source);
@@ -363,7 +364,7 @@ export const AdvancedRecommendationPage: React.FC<AdvancedRecommendationPageProp
                     />
                   );
                 })}
-              </div>
+              </VirtualScrollableGrid>
 
               <div ref={sentinelRef} className="pt-4 flex flex-col items-center justify-center gap-2">
                 {loadingMore ? (

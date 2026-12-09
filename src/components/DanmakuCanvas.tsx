@@ -5,6 +5,21 @@ const FIXED_DURATION_SEC = 4.2;
 // Cap continuous danmaku redraws around 60fps: hits every vsync on 60Hz, every 2nd on 120Hz,
 // and every 3rd (~55fps) on 165Hz displays to cut WebKitGTK DMA-BUF swaps by ~3x.
 const MIN_FRAME_INTERVAL_MS = 15.5;
+// Strictly bounded active-only sprite cache: rasterizes stroked CJK glyphs once upon screen entry
+// and blits via GPU `drawImage` across the remaining ~700 frames, recycling slots on screen exit.
+const MAX_SPRITE_SLOTS = 224;
+const MAX_SPRITE_POOL_BYTES = 8 * 1024 * 1024; // 8 MiB hard RGBA cap
+
+interface ActiveSpriteSlot {
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+  w: number;
+  h: number;
+  padX: number;
+  padY: number;
+  bytes: number;
+  lastFrame: number;
+}
 
 interface PlacedDanmaku {
   id: number;
@@ -419,11 +434,34 @@ const DanmakuCanvasInner: React.FC<DanmakuCanvasProps> = ({
   const lastFixedSigRef = useRef('');
   const forceRepaintRef = useRef(true);
   const lastFramePerfRef = useRef(0);
+  const activeSpritesRef = useRef<Map<number, ActiveSpriteSlot>>(new Map());
+  const freeSpritesRef = useRef<Array<{ canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D }>>([]);
+  const spritePoolBytesRef = useRef(0);
+  const spriteMetaRef = useRef<{ layout: LayoutResult | null; styleKey: string }>({
+    layout: null,
+    styleKey: '',
+  });
+  const frameSeqRef = useRef(0);
+
+  const releaseAllSprites = () => {
+    for (const slot of activeSpritesRef.current.values()) {
+      slot.canvas.width = 0;
+      slot.canvas.height = 0;
+    }
+    activeSpritesRef.current.clear();
+    for (const free of freeSpritesRef.current) {
+      free.canvas.width = 0;
+      free.canvas.height = 0;
+    }
+    freeSpritesRef.current.length = 0;
+    spritePoolBytesRef.current = 0;
+  };
 
   // Release canvas GPU/bitmap backing store immediately on unmount
   useEffect(() => {
     const canvas = canvasRef.current;
     return () => {
+      releaseAllSprites();
       widthsRef.current = new Float32Array(0);
       scrollIdxRef.current.length = 0;
       fixedIdxRef.current.length = 0;
@@ -594,6 +632,9 @@ const DanmakuCanvasInner: React.FC<DanmakuCanvasProps> = ({
     const { placed, prefixMaxEnd, bandTop, bandHeight } = curLayout;
 
     if (!visibleRef.current || w < 40 || h < 40 || bandHeight < 16 || placed.length === 0) {
+      if (spritePoolBytesRef.current > 0) {
+        releaseAllSprites();
+      }
       if (dirty.hasPixels) {
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.clearRect(0, 0, cw, ch);
@@ -734,19 +775,96 @@ const DanmakuCanvasInner: React.FC<DanmakuCanvasProps> = ({
     let lastStroke = '';
     let lastFill = '';
 
-    // Layer 1: Scrolling R2L danmaku (drawn in chronological order)
-    for (let i = scrollIdx.length - 1; i >= 0; i--) {
-      const idx = scrollIdx[i];
-      const item = placed[idx];
-      const elapsed = t - item.start;
-      const xCss = item.xStart - elapsed * item.speed;
-      if (xCss > w + 16) continue;
-      const xDev = Math.round(xCss * dpr);
-      if (xDev - strokePad >= cw) continue;
-      const textW = getWidth(idx, item.text);
-      if (xDev + textW + strokePad <= 0) continue;
+    // Flush active sprite pool if layout or font/outline style changed
+    if (
+      spriteMetaRef.current.layout !== curLayout ||
+      spriteMetaRef.current.styleKey !== style.key
+    ) {
+      for (const slot of activeSpritesRef.current.values()) {
+        if (freeSpritesRef.current.length < 64) {
+          slot.canvas.width = 1;
+          slot.canvas.height = 1;
+          freeSpritesRef.current.push({ canvas: slot.canvas, ctx: slot.ctx });
+        } else {
+          slot.canvas.width = 0;
+          slot.canvas.height = 0;
+        }
+      }
+      activeSpritesRef.current.clear();
+      spritePoolBytesRef.current = 0;
+      spriteMetaRef.current = { layout: curLayout, styleKey: style.key };
+    }
 
-      const yDev = Math.round((item.y - bandTop) * dpr);
+    const frameSeq = (frameSeqRef.current = (frameSeqRef.current + 1) | 0);
+    const activeSprites = activeSpritesRef.current;
+    const freeSprites = freeSpritesRef.current;
+    const padX = strokePad + 2;
+    const padY = halfGlyphH;
+    const spriteH = Math.max(4, padY * 2);
+
+    const drawCommentOrSprite = (
+      idx: number,
+      item: PlacedDanmaku,
+      textW: number,
+      xDev: number,
+      yDev: number
+    ) => {
+      let slot = activeSprites.get(idx);
+      if (!slot && activeSprites.size < MAX_SPRITE_SLOTS && textW > 0 && textW <= 2048) {
+        const spriteW = textW + padX * 2;
+        const neededBytes = spriteW * spriteH * 4;
+        if (spritePoolBytesRef.current + neededBytes <= MAX_SPRITE_POOL_BYTES) {
+          let holder = freeSprites.pop();
+          if (!holder) {
+            const c = document.createElement('canvas');
+            const c2d = c.getContext('2d', { alpha: true });
+            if (c2d) holder = { canvas: c, ctx: c2d };
+          }
+          if (holder) {
+            const { canvas: sc, ctx: sctx } = holder;
+            if (sc.width !== spriteW || sc.height !== spriteH) {
+              sc.width = spriteW;
+              sc.height = spriteH;
+            } else {
+              sctx.clearRect(0, 0, spriteW, spriteH);
+            }
+            sctx.font = style.fontSpec;
+            sctx.textBaseline = 'middle';
+            sctx.textAlign = 'left';
+            if (drawStroke) {
+              sctx.lineJoin = 'round';
+              sctx.lineCap = 'round';
+              sctx.miterLimit = 2;
+              sctx.lineWidth = style.outlinePx * 2;
+              sctx.strokeStyle = item.darkText ? '#ffffff' : '#000000';
+              sctx.strokeText(item.text, padX, padY);
+            }
+            sctx.fillStyle = item.colorHex;
+            sctx.fillText(item.text, padX, padY);
+
+            slot = {
+              canvas: sc,
+              ctx: sctx,
+              w: spriteW,
+              h: spriteH,
+              padX,
+              padY,
+              bytes: neededBytes,
+              lastFrame: frameSeq,
+            };
+            activeSprites.set(idx, slot);
+            spritePoolBytesRef.current += neededBytes;
+          }
+        }
+      }
+
+      if (slot) {
+        slot.lastFrame = frameSeq;
+        ctx.drawImage(slot.canvas, xDev - slot.padX, yDev - slot.padY);
+        return;
+      }
+
+      // Graceful direct fallback when pool hits 8 MiB safety ceiling
       if (drawStroke) {
         const sc = item.darkText ? '#ffffff' : '#000000';
         if (sc !== lastStroke) {
@@ -760,6 +878,22 @@ const DanmakuCanvasInner: React.FC<DanmakuCanvasProps> = ({
         lastFill = item.colorHex;
       }
       ctx.fillText(item.text, xDev, yDev);
+    };
+
+    // Layer 1: Scrolling R2L danmaku (drawn in chronological order)
+    for (let i = scrollIdx.length - 1; i >= 0; i--) {
+      const idx = scrollIdx[i];
+      const item = placed[idx];
+      const elapsed = t - item.start;
+      const xCss = item.xStart - elapsed * item.speed;
+      if (xCss > w + 16) continue;
+      const xDev = Math.round(xCss * dpr);
+      if (xDev - strokePad >= cw) continue;
+      const textW = getWidth(idx, item.text);
+      if (xDev + textW + strokePad <= 0) continue;
+
+      const yDev = Math.round((item.y - bandTop) * dpr);
+      drawCommentOrSprite(idx, item, textW, xDev, yDev);
 
       const top = yDev - halfGlyphH;
       const bottom = yDev + halfGlyphH;
@@ -775,24 +909,30 @@ const DanmakuCanvasInner: React.FC<DanmakuCanvasProps> = ({
       const xDev = Math.round((cw - textW) / 2);
       const yDev = Math.round((item.y - bandTop) * dpr);
 
-      if (drawStroke) {
-        const sc = item.darkText ? '#ffffff' : '#000000';
-        if (sc !== lastStroke) {
-          ctx.strokeStyle = sc;
-          lastStroke = sc;
-        }
-        ctx.strokeText(item.text, xDev, yDev);
-      }
-      if (item.colorHex !== lastFill) {
-        ctx.fillStyle = item.colorHex;
-        lastFill = item.colorHex;
-      }
-      ctx.fillText(item.text, xDev, yDev);
+      drawCommentOrSprite(idx, item, textW, xDev, yDev);
 
       const top = yDev - halfGlyphH;
       const bottom = yDev + halfGlyphH;
       if (top < nextTop) nextTop = top;
       if (bottom > nextBottom) nextBottom = bottom;
+    }
+
+    // Recycle exited danmaku sprite slots immediately so pool bytes stay minimal
+    if (activeSprites.size > 0) {
+      for (const [k, slot] of activeSprites) {
+        if (slot.lastFrame !== frameSeq) {
+          activeSprites.delete(k);
+          spritePoolBytesRef.current = Math.max(0, spritePoolBytesRef.current - slot.bytes);
+          if (freeSprites.length < 64) {
+            slot.canvas.width = 1;
+            slot.canvas.height = 1;
+            freeSprites.push({ canvas: slot.canvas, ctx: slot.ctx });
+          } else {
+            slot.canvas.width = 0;
+            slot.canvas.height = 0;
+          }
+        }
+      }
     }
 
     if (nextBottom > nextTop) {

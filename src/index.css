@@ -74,6 +74,13 @@ html.prism-embedded-active #root {
   background-color: transparent !important;
 }
 
+/* Native video renders in an OS layer below the transparent WebView, so CSS backdrop-filter
+   cannot sample video pixels and only allocates costly 4K Gaussian blur FBOs every frame. */
+html.prism-embedded-active [class*='backdrop-blur'] {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
 /* Lock viewport scrollbars during player fullscreen / web-fullscreen */
 html.prism-immersive,
 html.prism-immersive body {
@@ -184,7 +191,7 @@ input[type='range'].prism-slider::-webkit-slider-thumb:hover {
   font-size: 13px;
   line-height: 1;
   clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 82%, 0 100%);
-  filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.28));
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.18);
   transition: opacity 0.2s ease;
 }
 .mtv-rate-flag .mtv-rate-stars {
@@ -201,7 +208,7 @@ input[type='range'].prism-slider::-webkit-slider-thumb:hover {
 .mtv-rate-flag.hi {
   background: linear-gradient(180deg, var(--rate-hi-a), var(--rate-hi-b));
   color: var(--rate-hi-ink);
-  filter: drop-shadow(0 2px 5px rgba(255, 165, 50, 0.6));
+  text-shadow: none;
 }
 .mtv-rate-flag.hi .mtv-rate-stars svg {
   fill: var(--rate-hi-ink);
@@ -230,7 +237,6 @@ input[type='range'].prism-slider::-webkit-slider-thumb:hover {
   display: flex;
   flex-direction: column;
   align-items: center;
-  filter: drop-shadow(0 3px 5px rgba(0, 0, 0, 0.35));
   transition: transform 0.25s ease-out, opacity 0.2s ease;
 }
 .mtv-rate-medal .mtv-rate-ribbons {
@@ -270,6 +276,7 @@ input[type='range'].prism-slider::-webkit-slider-thumb:hover {
   font-size: 11px;
   line-height: 1;
   border: 2px solid rgba(255, 255, 255, 0.72);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
 }
 .mtv-rate-medal .mtv-rate-stars {
   display: flex;

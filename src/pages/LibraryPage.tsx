@@ -15,6 +15,7 @@ import { BatchActionBar } from '@/components/BatchActionBar';
 import { CapsuleSwitch } from '@/components/CapsuleSwitch';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { VideoCard } from '@/components/VideoCard';
+import { VirtualScrollableGrid } from '@/components/VirtualScrollableGrid';
 import { useBatchSelection } from '@/hooks/useBatchSelection';
 import { api, buildLocalProxyImageUrl, buildSmartPosterUrl, getErrorMessage } from '@/lib/api';
 import { formatDuration, formatRelativeTime } from '@/lib/format';
@@ -432,7 +433,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ initialTab = 'favorite
             </p>
           </div>
         ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-7 gap-4">
+          <VirtualScrollableGrid gridClassName="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-7 gap-4">
             {filteredFavorites.map((fav) => {
               const linkedRec = recordById.get(fav.key);
               const isSelected = selectedKeys.has(fav.key);
@@ -548,7 +549,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ initialTab = 'favorite
               </div>
               );
             })}
-          </div>
+          </VirtualScrollableGrid>
         )
       ) : filteredRecordGroups.length === 0 ? (
         <div className="py-24 text-center space-y-2.5 text-gray-400">

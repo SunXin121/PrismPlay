@@ -16,7 +16,7 @@ import { useImmersivePlayer } from '@/hooks/useImmersivePlayer';
 import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
 import { formatSpeed } from '@/lib/format';
 import { buildLivePlayRecord } from '@/lib/playRecordService';
-import { useApp, useMpvState, useProxyStats } from '@/store/appStore';
+import { useApp, useMpvDiscreteState } from '@/store/appStore';
 import type {
   EpgChannelSchedule,
   IptvAggregatedChannel,
@@ -30,6 +30,116 @@ interface LivePageProps {
   initialChannelKey?: string;
 }
 
+const CHANNEL_ROW_HEIGHT = 48;
+const CHANNEL_OVERSCAN = 8;
+
+const VirtualChannelList: React.FC<{
+  channels: IptvAggregatedChannel[];
+  activeKey: string | undefined;
+  favoriteKeys: Set<string>;
+  onSelect: (ch: IptvAggregatedChannel) => void;
+}> = React.memo(({ channels, activeKey, favoriteKeys, onSelect }) => {
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const [scrollState, setScrollState] = useState({ scrollTop: 0, viewportH: 640 });
+
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const sync = () => {
+      const st = el.scrollTop;
+      const vh = el.clientHeight || 640;
+      setScrollState((prev) =>
+        Math.abs(prev.scrollTop - st) < 16 && prev.viewportH === vh
+          ? prev
+          : { scrollTop: st, viewportH: vh }
+      );
+    };
+    sync();
+    el.addEventListener('scroll', sync, { passive: true });
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(sync);
+      ro.observe(el);
+    }
+    return () => {
+      el.removeEventListener('scroll', sync);
+      ro?.disconnect();
+    };
+  }, []);
+
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (el) {
+      el.scrollTop = 0;
+      setScrollState((prev) => (prev.scrollTop === 0 ? prev : { ...prev, scrollTop: 0 }));
+    }
+  }, [channels]);
+
+  const total = channels.length;
+  const shouldVirtualize = total > 60;
+  const startIdx = shouldVirtualize
+    ? Math.max(0, Math.floor(scrollState.scrollTop / CHANNEL_ROW_HEIGHT) - CHANNEL_OVERSCAN)
+    : 0;
+  const endIdx = shouldVirtualize
+    ? Math.min(
+        total,
+        Math.ceil((scrollState.scrollTop + scrollState.viewportH) / CHANNEL_ROW_HEIGHT) +
+          CHANNEL_OVERSCAN
+      )
+    : total;
+  const topPad = startIdx * CHANNEL_ROW_HEIGHT;
+  const bottomPad = Math.max(0, (total - endIdx) * CHANNEL_ROW_HEIGHT);
+  const slice = shouldVirtualize ? channels.slice(startIdx, endIdx) : channels;
+
+  return (
+    <div ref={scrollerRef} className="flex-1 overflow-y-auto pr-0.5 min-h-[260px]">
+      {topPad > 0 && <div style={{ height: topPad }} />}
+      <div className="space-y-1">
+        {slice.map((ch) => {
+          const isCurrent = activeKey === ch.key;
+          const faved = favoriteKeys.has(`live:${ch.key}`);
+          return (
+            <button
+              key={ch.key}
+              type="button"
+              onClick={() => onSelect(ch)}
+              className={`w-full h-11 flex items-center gap-2.5 px-2.5 rounded-xl text-left text-xs transition-colors ${
+                isCurrent
+                  ? 'bg-brand-500/15 text-brand-700 dark:text-brand-300 ring-1 ring-brand-500/35 font-semibold'
+                  : 'hover:bg-gray-100 dark:hover:bg-gray-800/80 text-gray-700 dark:text-gray-200'
+              }`}
+            >
+              {ch.logo ? (
+                <img
+                  src={ch.logo}
+                  alt=""
+                  loading="lazy"
+                  decoding="async"
+                  referrerPolicy="no-referrer"
+                  className="w-7 h-7 rounded-md object-contain bg-gray-100 dark:bg-gray-800 flex-shrink-0"
+                />
+              ) : (
+                <span className="w-7 h-7 rounded-md bg-gray-100 dark:bg-gray-800 flex items-center justify-center text-[10px] font-bold text-gray-400 flex-shrink-0">
+                  TV
+                </span>
+              )}
+              <div className="min-w-0 flex-1">
+                <div className="truncate">{ch.name}</div>
+                <div className="text-[10px] text-gray-400 truncate">
+                  {ch.group}
+                  {ch.lines.length > 1 ? ` · ${ch.lines.length} 线路` : ''}
+                </div>
+              </div>
+              {faved && <Heart className="w-3 h-3 text-rose-500 fill-rose-500 flex-shrink-0" />}
+            </button>
+          );
+        })}
+      </div>
+      {bottomPad > 0 && <div style={{ height: bottomPad }} />}
+    </div>
+  );
+});
+
 /** Phase 5 (T5.4): IPTV Live TV player page with multi-line aggregation, probe recommendation & EPG timeline. */
 export const LivePage: React.FC<LivePageProps> = ({ initialSourceKey, initialChannelKey }) => {
   const {
@@ -42,8 +152,7 @@ export const LivePage: React.FC<LivePageProps> = ({ initialSourceKey, initialCha
     setHideNavigation,
     showToast,
   } = useApp();
-  const mpvState = useMpvState();
-  const proxyStats = useProxyStats();
+  const mpvState = useMpvDiscreteState();
 
   const [sources, setSources] = useState<IptvSourceRecord[]>([]);
   const [activeSourceKey, setActiveSourceKey] = useState<string>(initialSourceKey || '');
@@ -371,8 +480,6 @@ export const LivePage: React.FC<LivePageProps> = ({ initialSourceKey, initialCha
               title={activeChannel?.name || '选择右侧频道开始播放'}
               episodeLabel={activeChannel?.lines[activeLineIdx]?.label}
               posterUrl={activeChannel?.logo}
-              mpvState={mpvState}
-              proxyStats={proxyStats}
               isCurrentMpv={isCurrentMpv}
               launching={launching}
               errorMessage={visibleMpvError}
@@ -623,54 +730,23 @@ export const LivePage: React.FC<LivePageProps> = ({ initialSourceKey, initialCha
               ))}
             </div>
 
-            <div className="flex-1 overflow-y-auto space-y-1 pr-0.5 min-h-[260px]">
-              {loadingChannels ? (
-                <div className="py-12 text-center text-xs text-gray-400">
-                  <Loader2 className="w-4 h-4 animate-spin inline mr-1" />
-                  解析频道中...
-                </div>
-              ) : filteredChannels.length === 0 ? (
-                <div className="py-12 text-center text-xs text-gray-400">无匹配频道</div>
-              ) : (
-                filteredChannels.map((ch) => {
-                  const isCurrent = activeChannel?.key === ch.key;
-                  const faved = favoriteKeys.has(`live:${ch.key}`);
-                  return (
-                    <button
-                      key={ch.key}
-                      type="button"
-                      onClick={() => void playChannelLine(ch, 0)}
-                      className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-left text-xs transition-colors ${
-                        isCurrent
-                          ? 'bg-brand-500/15 text-brand-700 dark:text-brand-300 ring-1 ring-brand-500/35 font-semibold'
-                          : 'hover:bg-gray-100 dark:hover:bg-gray-800/80 text-gray-700 dark:text-gray-200'
-                      }`}
-                    >
-                      {ch.logo ? (
-                        <img
-                          src={ch.logo}
-                          alt=""
-                          referrerPolicy="no-referrer"
-                          className="w-7 h-7 rounded-md object-contain bg-gray-100 dark:bg-gray-800 flex-shrink-0"
-                        />
-                      ) : (
-                        <span className="w-7 h-7 rounded-md bg-gray-100 dark:bg-gray-800 flex items-center justify-center text-[10px] font-bold text-gray-400 flex-shrink-0">
-                          TV
-                        </span>
-                      )}
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate">{ch.name}</div>
-                        <div className="text-[10px] text-gray-400 truncate">
-                          {ch.group}
-                          {ch.lines.length > 1 ? ` · ${ch.lines.length} 线路` : ''}
-                        </div>
-                      </div>
-                      {faved && <Heart className="w-3 h-3 text-rose-500 fill-rose-500 flex-shrink-0" />}
-                    </button>
-                  );
-                })
-              )}
-            </div>
+            {loadingChannels ? (
+              <div className="flex-1 py-12 text-center text-xs text-gray-400 min-h-[260px]">
+                <Loader2 className="w-4 h-4 animate-spin inline mr-1" />
+                解析频道中...
+              </div>
+            ) : filteredChannels.length === 0 ? (
+              <div className="flex-1 py-12 text-center text-xs text-gray-400 min-h-[260px]">
+                无匹配频道
+              </div>
+            ) : (
+              <VirtualChannelList
+                channels={filteredChannels}
+                activeKey={activeChannel?.key}
+                favoriteKeys={favoriteKeys}
+                onSelect={(ch) => void playChannelLine(ch, 0)}
+              />
+            )}
           </aside>
         )}
       </div>

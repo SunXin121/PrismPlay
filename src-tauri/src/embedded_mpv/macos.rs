@@ -1065,8 +1065,9 @@ struct EmbeddedInstance {
 }
 
 pub struct EmbeddedMpvHost {
-    lib: Option<Arc<LibMpv>>,
-    lib_error: Option<String>,
+    resource_dir: Option<PathBuf>,
+    probed_lib_path: Option<String>,
+    lib_cell: OnceLock<Result<Arc<LibMpv>, String>>,
     gl_error: Arc<SyncMutex<Option<String>>>,
     ns_view_ready: bool,
     attached: Arc<AtomicBool>,
@@ -1077,21 +1078,53 @@ pub struct EmbeddedMpvHost {
 }
 
 impl EmbeddedMpvHost {
+    fn ensure_lib(&self) -> Result<Arc<LibMpv>, String> {
+        self.lib_cell
+            .get_or_init(|| {
+                match load_macos_libmpv(self.resource_dir.as_deref()) {
+                    Ok(l) => Ok(Arc::new(l)),
+                    Err(e) => {
+                        warn!("[embedded-mpv:macos] {e}");
+                        Err(e)
+                    }
+                }
+            })
+            .clone()
+    }
+
+    fn loaded_lib(&self) -> Option<Arc<LibMpv>> {
+        self.lib_cell.get().and_then(|r| r.as_ref().ok()).cloned()
+    }
+
     pub fn attach_to_window(window: &WebviewWindow, resource_dir: Option<PathBuf>) -> Arc<Self> {
         ensure_c_numeric_locale();
 
         let ns_view_ready = window.ns_view().map(|p| !p.is_null()).unwrap_or(false);
-        let (lib, lib_error) = match load_macos_libmpv(resource_dir.as_deref()) {
-            Ok(l) => (Some(Arc::new(l)), None),
-            Err(e) => {
-                warn!("[embedded-mpv:macos] {e}");
-                (None, Some(e))
+        let probed_lib_path = collect_macos_libmpv_candidates(resource_dir.as_deref())
+            .into_iter()
+            .next()
+            .map(|p| p.to_string_lossy().to_string());
+        let lib_cell = OnceLock::new();
+        let has_lib = if probed_lib_path.is_some() {
+            true
+        } else {
+            match load_macos_libmpv(resource_dir.as_deref()) {
+                Ok(l) => {
+                    let _ = lib_cell.set(Ok(Arc::new(l)));
+                    true
+                }
+                Err(e) => {
+                    warn!("[embedded-mpv:macos] {e}");
+                    let _ = lib_cell.set(Err(e));
+                    false
+                }
             }
         };
 
         let host = Arc::new(Self {
-            lib,
-            lib_error,
+            resource_dir,
+            probed_lib_path,
+            lib_cell,
             gl_error: Arc::new(SyncMutex::new(None)),
             ns_view_ready,
             attached: Arc::new(AtomicBool::new(false)),
@@ -1101,7 +1134,6 @@ impl EmbeddedMpvHost {
             active: SyncMutex::new(None),
         });
 
-        let has_lib = host.lib.is_some();
         let attached = host.attached.clone();
         let gl_error = host.gl_error.clone();
         let viewport = host.viewport.clone();
@@ -1180,7 +1212,7 @@ impl EmbeddedMpvHost {
     }
 
     pub fn support_info(&self) -> (bool, Option<String>) {
-        if let Some(ref e) = self.lib_error {
+        if let Some(Err(e)) = self.lib_cell.get() {
             return (false, Some(e.clone()));
         }
         if let Some(ref e) = *self.gl_error.lock() {
@@ -1205,10 +1237,15 @@ impl EmbeddedMpvHost {
     }
 
     pub fn library_info(&self) -> (Option<String>, Option<String>) {
-        match self.lib.as_ref() {
-            Some(l) => (Some(l.loaded_from.clone()), Some(l.api_version.clone())),
-            None => (None, None),
+        if let Some(Ok(l)) = self.lib_cell.get() {
+            return (Some(l.loaded_from.clone()), Some(l.api_version.clone()));
         }
+        if self.lib_cell.get().is_none() {
+            if let Some(ref path) = self.probed_lib_path {
+                return (Some(path.clone()), Some("内置 libmpv (按需懒加载)".to_string()));
+            }
+        }
+        (None, None)
     }
 
     pub fn has_native_handle(&self) -> bool {
@@ -1238,10 +1275,7 @@ impl EmbeddedMpvHost {
                 reason.unwrap_or_else(|| "内嵌播放器不可用".into()),
             ));
         }
-        let lib = self
-            .lib
-            .clone()
-            .ok_or_else(|| AppError::msg("libmpv 未加载"))?;
+        let lib = self.ensure_lib().map_err(AppError::msg)?;
 
         self.stop().await;
         ensure_c_numeric_locale();
@@ -1351,7 +1385,7 @@ impl EmbeddedMpvHost {
         global_mac_gl_state().detach_render_ctx();
 
         // 2. Wake drain thread & destroy mpv handle off the async executor.
-        if let Some(lib) = self.lib.clone() {
+        if let Some(lib) = self.loaded_lib() {
             let handle_addr = inst.handle_addr;
             let drain = inst.drain_thread.take();
             let ipc_path = inst.ipc_path.clone();
@@ -1404,7 +1438,7 @@ impl EmbeddedMpvHost {
         }
         global_mac_gl_state().detach_render_ctx();
 
-        if let Some(ref lib) = self.lib {
+        if let Some(lib) = self.loaded_lib() {
             let h = inst.handle_addr as *mut MpvHandle;
             unsafe {
                 (lib.mpv_wakeup)(h);

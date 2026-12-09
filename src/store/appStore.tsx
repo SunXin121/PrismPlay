@@ -51,16 +51,31 @@ import type {
   MpvState,
   PlayContextMeta,
   PlayRecord,
+  RateBadgeStyle,
   UnifiedPlaySession,
   VideoCutoutRect,
 } from '@/types';
 import { DownloadStoreProvider, useDownloads } from './downloadStore';
-import { PlayerTelemetryProvider, useMpvState, useProxyStats } from './telemetryStore';
+import {
+  PlayerTelemetryProvider,
+  getMpvStateSnapshot,
+  getProxyStatsSnapshot,
+  subscribeMpvTelemetry,
+  useMpvDiscreteState,
+  useMpvSelector,
+  useMpvState,
+  useProxyStats,
+} from './telemetryStore';
 import { ToastProvider, useToastActions, useToasts, type ToastItem } from './toastStore';
 import { PlayerViewportProvider, useSetVideoCutout, useVideoCutout } from './viewportStore';
 
 export {
+  getMpvStateSnapshot,
+  getProxyStatsSnapshot,
+  subscribeMpvTelemetry,
   useDownloads,
+  useMpvDiscreteState,
+  useMpvSelector,
   useMpvState,
   useProxyStats,
   useSetVideoCutout,
@@ -192,7 +207,22 @@ export interface AppContextValue {
   reportGlobalError: (message: string) => void;
 }
 
+export interface CardEnvValue {
+  rateBadgeStyle: RateBadgeStyle;
+  navigate: (next: AppRoute) => void;
+  showToast: (message: string, type?: 'success' | 'error' | 'info') => void;
+}
+
 const AppContext = createContext<AppContextValue | null>(null);
+const CardEnvContext = createContext<CardEnvValue>({
+  rateBadgeStyle: 'flag',
+  navigate: () => {},
+  showToast: () => {},
+});
+
+export function useCardEnv(): CardEnvValue {
+  return useContext(CardEnvContext);
+}
 
 const AppInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { showToast } = useToastActions();
@@ -1426,14 +1456,31 @@ const AppInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children })
     ]
   );
 
+  const rawBadgeStyle = settings.home?.rateBadgeStyle;
+  const resolvedBadgeStyle: RateBadgeStyle =
+    rawBadgeStyle === 'default' || rawBadgeStyle === 'medal' || rawBadgeStyle === 'flag'
+      ? rawBadgeStyle
+      : 'flag';
+
+  const cardEnv = useMemo<CardEnvValue>(
+    () => ({
+      rateBadgeStyle: resolvedBadgeStyle,
+      navigate,
+      showToast,
+    }),
+    [resolvedBadgeStyle, navigate, showToast]
+  );
+
   return (
     <AppContext.Provider value={value}>
-      <PlayerTelemetryProvider
-        mpvStateRef={mpvStateRef}
-        onProxyPortChange={handleProxyPortChange}
-      >
-        {children}
-      </PlayerTelemetryProvider>
+      <CardEnvContext.Provider value={cardEnv}>
+        <PlayerTelemetryProvider
+          mpvStateRef={mpvStateRef}
+          onProxyPortChange={handleProxyPortChange}
+        >
+          {children}
+        </PlayerTelemetryProvider>
+      </CardEnvContext.Provider>
     </AppContext.Provider>
   );
 };

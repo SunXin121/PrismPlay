@@ -31,6 +31,7 @@ const LINUX_HOST_EXCLUDE_PREFIXES = [
   'ld-linux',
   'libc.so',
   'libm.so',
+  'libmvec.so',
   'libdl.so',
   'librt.so',
   'libpthread.so',
@@ -290,10 +291,12 @@ function stageLinux() {
 
   const hostWebkitDeps = new Set();
   if (mode === 'slim' && !customDir) {
-    const webkitLib = findLinuxLib('libwebkit2gtk-4.1.so.0');
-    const gtkLib = findLinuxLib('libgtk-3.so.0');
-    for (const probe of [webkitLib, gtkLib].filter(Boolean)) {
-      const out = tryExec('ldd', [probe]);
+    const hostGuiSonames = ['libwebkit2gtk-4.1.so.0', 'libgtk-3.so.0', 'librsvg-2.so.2'];
+    for (const soname of hostGuiSonames) {
+      const resolved = findLinuxLib(soname);
+      if (!resolved) continue;
+      hostWebkitDeps.add(soname);
+      const out = tryExec('ldd', [resolved]);
       if (out) {
         for (const depName of parseLddOutput(out).keys()) {
           hostWebkitDeps.add(depName);
@@ -324,12 +327,16 @@ function stageLinux() {
   }
 
   cleanStagedBinaries();
+  const canStrip = hasCommand('strip');
   let totalBytes = 0;
   const copiedFiles = [];
   for (const [dstName, srcReal] of toCopy.entries()) {
     const dst = path.join(OUT_DIR, dstName);
     fs.copyFileSync(srcReal, dst);
     fs.chmodSync(dst, 0o755);
+    if (canStrip) {
+      tryExec('strip', ['--strip-unneeded', dst]);
+    }
     totalBytes += fs.statSync(dst).size;
     copiedFiles.push(dst);
   }

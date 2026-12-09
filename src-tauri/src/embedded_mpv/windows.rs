@@ -1152,8 +1152,9 @@ pub struct EmbeddedMpvHost {
     window: WebviewWindow,
     main_hwnd_raw: Option<isize>,
     webview_hwnd_raw: Arc<AtomicIsize>,
-    lib: Option<Arc<LibMpv>>,
-    lib_error: Option<String>,
+    resource_dir: Option<PathBuf>,
+    probed_lib_path: Option<String>,
+    lib_cell: OnceLock<Result<Arc<LibMpv>, String>>,
     host_error: Arc<SyncMutex<Option<String>>>,
     attached: Arc<AtomicBool>,
     playing: Arc<AtomicBool>,
@@ -1167,15 +1168,46 @@ pub struct EmbeddedMpvHost {
 }
 
 impl EmbeddedMpvHost {
+    fn ensure_lib(&self) -> Result<Arc<LibMpv>, String> {
+        self.lib_cell
+            .get_or_init(|| {
+                match load_windows_libmpv(self.resource_dir.as_deref()) {
+                    Ok(l) => Ok(Arc::new(l)),
+                    Err(e) => {
+                        warn!("[embedded-mpv:win] {e}");
+                        Err(e)
+                    }
+                }
+            })
+            .clone()
+    }
+
+    fn loaded_lib(&self) -> Option<Arc<LibMpv>> {
+        self.lib_cell.get().and_then(|r| r.as_ref().ok()).cloned()
+    }
+
     pub fn attach_to_window(window: &WebviewWindow, resource_dir: Option<PathBuf>) -> Arc<Self> {
         ensure_c_numeric_locale();
 
         let main_hwnd_raw = window.hwnd().ok().map(|h| h.0 as isize).filter(|&v| v != 0);
-        let (lib, lib_error) = match load_windows_libmpv(resource_dir.as_deref()) {
-            Ok(l) => (Some(Arc::new(l)), None),
-            Err(e) => {
-                warn!("[embedded-mpv:win] {e}");
-                (None, Some(e))
+        let probed_lib_path = collect_windows_libmpv_candidates(resource_dir.as_deref())
+            .into_iter()
+            .next()
+            .map(|p| p.to_string_lossy().to_string());
+        let lib_cell = OnceLock::new();
+        let has_lib = if probed_lib_path.is_some() {
+            true
+        } else {
+            match load_windows_libmpv(resource_dir.as_deref()) {
+                Ok(l) => {
+                    let _ = lib_cell.set(Ok(Arc::new(l)));
+                    true
+                }
+                Err(e) => {
+                    warn!("[embedded-mpv:win] {e}");
+                    let _ = lib_cell.set(Err(e));
+                    false
+                }
             }
         };
 
@@ -1183,8 +1215,9 @@ impl EmbeddedMpvHost {
             window: window.clone(),
             main_hwnd_raw,
             webview_hwnd_raw: Arc::new(AtomicIsize::new(0)),
-            lib,
-            lib_error,
+            resource_dir,
+            probed_lib_path,
+            lib_cell,
             host_error: Arc::new(SyncMutex::new(if main_hwnd_raw.is_none() {
                 Some("无法获取主窗口 Win32 HWND".into())
             } else {
@@ -1211,7 +1244,6 @@ impl EmbeddedMpvHost {
             playing: host.playing.clone(),
         });
 
-        let has_lib = host.lib.is_some();
         let attached = host.attached.clone();
         let host_error = host.host_error.clone();
         let webview_hwnd_store = host.webview_hwnd_raw.clone();
@@ -1277,7 +1309,7 @@ impl EmbeddedMpvHost {
     }
 
     pub fn support_info(&self) -> (bool, Option<String>) {
-        if let Some(ref e) = self.lib_error {
+        if let Some(Err(e)) = self.lib_cell.get() {
             return (false, Some(e.clone()));
         }
         if let Some(ref e) = *self.host_error.lock() {
@@ -1305,25 +1337,23 @@ impl EmbeddedMpvHost {
         match self.d3d11_support.load(Ordering::Acquire) {
             D3D11_SUPPORT_AVAILABLE => "libmpv-d3d11",
             D3D11_SUPPORT_UNSUPPORTED => "libmpv-wid",
-            _ => {
-                if self
-                    .lib
-                    .as_ref()
-                    .is_some_and(|l| l.supports_d3d11_api_hint())
-                {
-                    "libmpv-d3d11"
-                } else {
-                    "libmpv-wid"
-                }
-            }
+            _ => match self.loaded_lib() {
+                Some(l) if !l.supports_d3d11_api_hint() => "libmpv-wid",
+                _ => "libmpv-d3d11",
+            },
         }
     }
 
     pub fn library_info(&self) -> (Option<String>, Option<String>) {
-        match self.lib.as_ref() {
-            Some(l) => (Some(l.loaded_from.clone()), Some(l.api_version.clone())),
-            None => (None, None),
+        if let Some(Ok(l)) = self.lib_cell.get() {
+            return (Some(l.loaded_from.clone()), Some(l.api_version.clone()));
         }
+        if self.lib_cell.get().is_none() {
+            if let Some(ref path) = self.probed_lib_path {
+                return (Some(path.clone()), Some("内置 libmpv (按需懒加载)".to_string()));
+            }
+        }
+        (None, None)
     }
 
     pub fn has_native_handle(&self) -> bool {
@@ -1635,10 +1665,7 @@ impl EmbeddedMpvHost {
         let main_hwnd_raw = self
             .main_hwnd_raw
             .ok_or_else(|| AppError::msg("无法获取主窗口 HWND"))?;
-        let lib = self
-            .lib
-            .clone()
-            .ok_or_else(|| AppError::msg("libmpv 未加载"))?;
+        let lib = self.ensure_lib().map_err(AppError::msg)?;
 
         self.stop().await;
         ensure_c_numeric_locale();
@@ -1699,7 +1726,7 @@ impl EmbeddedMpvHost {
         inst.shutdown.store(true, Ordering::Release);
         apply_webview_background(&self.window, false);
 
-        let lib = self.lib.clone();
+        let lib = self.loaded_lib();
         let window = self.window.clone();
         let main_hwnd_raw = self.main_hwnd_raw.unwrap_or(0);
 
@@ -1773,7 +1800,7 @@ impl EmbeddedMpvHost {
             ActiveRenderer::Wid { video_hwnd_raw } => video_hwnd_raw,
         };
 
-        if let Some(ref lib) = self.lib {
+        if let Some(lib) = self.loaded_lib() {
             let h = inst.handle_addr as *mut MpvHandle;
             unsafe {
                 (lib.mpv_wakeup)(h);

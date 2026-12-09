@@ -72,6 +72,7 @@ impl AppState {
         self.scripts.clear_cache_all();
         self.search_stream.clear_cache();
         self.speed_test.clear_cache();
+        self.danmaku.clear_mem_cache();
         if let Ok((mode, scale, paths)) = self
             .shaders
             .resolve_shader_paths(&settings.mpv.shader_preset, settings.mpv.shader_scale)

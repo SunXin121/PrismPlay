@@ -62,7 +62,13 @@ import {
   unifiedSubtitlesToQuarkSubtitles,
 } from '@/lib/session';
 import { subscribeTauriEvent } from '@/lib/tauri';
-import { useApp, useMpvState, useProxyStats } from '@/store/appStore';
+import {
+  getMpvStateSnapshot,
+  subscribeMpvTelemetry,
+  useApp,
+  useMpvDiscreteState,
+  useProxyStats,
+} from '@/store/appStore';
 import type {
   DanmakuHeatmapData,
   DanmakuLoadedInfo,
@@ -110,6 +116,60 @@ function buildShortcutItems(params: {
   ];
 }
 
+const PlayProxyThroughputStrip: React.FC<{
+  useLightText: boolean;
+  onClearCache: () => void;
+}> = React.memo(({ useLightText, onClearCache }) => {
+  const proxyStats = useProxyStats();
+  const total = proxyStats.cacheHits + proxyStats.cacheMisses;
+  const cacheHitRate = total === 0 ? '0%' : `${Math.round((proxyStats.cacheHits / total) * 100)}%`;
+
+  return (
+    <div
+      className={`flex items-center gap-2 text-[11px] font-mono whitespace-nowrap ${
+        useLightText ? 'text-white/80' : 'text-gray-600 dark:text-gray-300'
+      }`}
+    >
+      <span className="inline-flex items-center gap-1 text-green-500 dark:text-green-400 font-semibold">
+        <Activity className="w-3.5 h-3.5" />
+        {formatSpeed(proxyStats.speedBytesPerSec)}
+      </span>
+      <span className="opacity-35">|</span>
+      <span>{proxyStats.activeChunkRequests} 并发</span>
+      <span className="opacity-35 hidden sm:inline">|</span>
+      <span className="hidden sm:inline">命中 {cacheHitRate}</span>
+      <span className="opacity-35 hidden xl:inline">|</span>
+      <span className="hidden xl:inline opacity-75">
+        缓存 {formatBytes(proxyStats.cacheBytes)}
+      </span>
+      <button
+        type="button"
+        onClick={onClearCache}
+        title="清空本地代理分片缓存"
+        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] transition-colors ${
+          useLightText
+            ? 'bg-white/10 hover:bg-white/20 text-white/90'
+            : 'bg-gray-200/70 hover:bg-gray-300/70 dark:bg-gray-700 dark:hover:bg-gray-600'
+        }`}
+      >
+        <RotateCcw className="w-2.5 h-2.5" />
+        <span>清缓存</span>
+      </button>
+    </div>
+  );
+});
+
+const PlayProxyTechStats: React.FC = React.memo(() => {
+  const proxyStats = useProxyStats();
+  return (
+    <>
+      <div>代理: 127.0.0.1:{proxyStats.port || '—'}</div>
+      <div>已传输: {formatBytes(proxyStats.totalBytesDownloaded)}</div>
+      <div>403 续签: {proxyStats.urlRefreshes} 次</div>
+    </>
+  );
+});
+
 export const PlayPage: React.FC<PlayPageProps> = ({
   sessionId,
   initialMeta,
@@ -134,10 +194,10 @@ export const PlayPage: React.FC<PlayPageProps> = ({
     setPlayBackdropUrl,
     setHideNavigation,
     setQuickPlayOpen,
+    proxyPort,
     showToast,
   } = useApp();
-  const mpvState = useMpvState();
-  const proxyStats = useProxyStats();
+  const mpvState = useMpvDiscreteState();
 
   const seedSession = useMemo<UnifiedPlaySession | null>(() => {
     if (initialSession && initialSession.id === sessionId) return initialSession;
@@ -239,8 +299,6 @@ export const PlayPage: React.FC<PlayPageProps> = ({
   episodeIndexRef.current = episodeIndex;
   const activeQualityRef = useRef(activeQuality);
   activeQualityRef.current = activeQuality;
-  const mpvStateRef = useRef(mpvState);
-  mpvStateRef.current = mpvState;
   const danmakuMatchSeqRef = useRef(0);
   const [danmakuVersion, setDanmakuVersion] = useState(0);
   const lastMpvErrorRef = useRef<string | null>(null);
@@ -624,80 +682,76 @@ export const PlayPage: React.FC<PlayPageProps> = ({
     };
   }, [danmakuInfo?.animeId, danmakuInfo?.episodeId, session, activeLineId, episodeIndex, settings.danmaku.preloadNext]);
 
-  // Live per-episode progress map update + Auto Skip Intro/Outro + Next-episode stream prefetch (T3.3 / T3.4 / T3.8)
+  // Live per-episode progress map update + Auto Skip Intro/Outro via zero-render telemetry subscription
   useEffect(() => {
     if (!session || session.origin === 'live') return;
-    if (!mpvState.running || mpvState.sessionId !== sessionId) return;
-    const epIdx = mpvState.episodeIndex ?? episodeIndex;
-    const pos = mpvState.timePos;
-    const dur = mpvState.duration;
-    if (dur <= 5) return;
 
-    // Update per-episode progress map smoothly (every >= 3s change)
-    setEpisodeProgress((prev) => {
-      const key = String(epIdx);
-      const old = prev[key];
-      if (old && Math.abs(old.positionSec - pos) < 3 && Math.abs(old.durationSec - dur) < 2) {
-        return prev;
+    const handleLiveTick = (live: typeof mpvState) => {
+      if (!live.running || live.sessionId !== sessionId) return;
+      const epIdx = live.episodeIndex ?? episodeIndex;
+      const pos = live.timePos;
+      const dur = live.duration;
+      if (dur <= 5) return;
+
+      // Update per-episode progress map smoothly (every >= 10s change) so EpisodeSelectorPanel rarely re-renders
+      setEpisodeProgress((prev) => {
+        const key = String(epIdx);
+        const old = prev[key];
+        if (old && Math.abs(old.positionSec - pos) < 10 && Math.abs(old.durationSec - dur) < 2) {
+          return prev;
+        }
+        const curEp = getActiveEpisodes(session, activeLineId)[epIdx];
+        return {
+          ...prev,
+          [key]: {
+            positionSec: pos,
+            durationSec: dur,
+            updatedAt: Math.floor(Date.now() / 1000),
+            ...(curEp?.season != null && curEp.season > 0 ? { season: curEp.season } : {}),
+            ...(curEp?.episode != null && curEp.episode >= 0 ? { episode: curEp.episode } : {}),
+          },
+        };
+      });
+
+      const epTag = `${sessionId}:${activeLineId}:${epIdx}`;
+
+      // Skip Intro (once per episode)
+      if (
+        skipConfig?.enable &&
+        skipConfig.introTime > 2 &&
+        skipConfig.introTime < dur - 5 &&
+        pos >= 0.3 &&
+        pos < skipConfig.introTime - 1.5 &&
+        introSkippedKeyRef.current !== epTag
+      ) {
+        introSkippedKeyRef.current = epTag;
+        void api.mpvSeek(skipConfig.introTime, false).catch(() => {});
+        void api.mpvShowOsd(`已跳过片头 (${Math.round(skipConfig.introTime)}s)`, 2000).catch(() => {});
+        showToast(`已自动跳过片头 ${Math.round(skipConfig.introTime)} 秒`, 'info');
       }
-      const curEp = getActiveEpisodes(session, activeLineId)[epIdx];
-      return {
-        ...prev,
-        [key]: {
-          positionSec: pos,
-          durationSec: dur,
-          updatedAt: Math.floor(Date.now() / 1000),
-          ...(curEp?.season != null && curEp.season > 0 ? { season: curEp.season } : {}),
-          ...(curEp?.episode != null && curEp.episode >= 0 ? { episode: curEp.episode } : {}),
-        },
-      };
-    });
 
-    const epTag = `${sessionId}:${activeLineId}:${epIdx}`;
+      // Skip Outro -> auto next episode (once per episode)
+      const eps = getActiveEpisodes(session, activeLineId);
+      if (
+        skipConfig?.enable &&
+        skipConfig.outroTime > 2 &&
+        dur > skipConfig.outroTime + 15 &&
+        pos >= dur - skipConfig.outroTime &&
+        epIdx + 1 < eps.length &&
+        !launchingRef.current &&
+        outroSkippedKeyRef.current !== epTag
+      ) {
+        outroSkippedKeyRef.current = epTag;
+        showToast('已到达片尾阈值，即将自动连播下一集', 'info');
+        window.dispatchEvent(
+          new CustomEvent('prism:skip-outro-next', { detail: { sessionId, nextIdx: epIdx + 1 } })
+        );
+      }
+    };
 
-    // Skip Intro (once per episode)
-    if (
-      skipConfig?.enable &&
-      skipConfig.introTime > 2 &&
-      skipConfig.introTime < dur - 5 &&
-      pos >= 0.3 &&
-      pos < skipConfig.introTime - 1.5 &&
-      introSkippedKeyRef.current !== epTag
-    ) {
-      introSkippedKeyRef.current = epTag;
-      void api.mpvSeek(skipConfig.introTime, false).catch(() => {});
-      void api.mpvShowOsd(`已跳过片头 (${Math.round(skipConfig.introTime)}s)`, 2000).catch(() => {});
-      showToast(`已自动跳过片头 ${Math.round(skipConfig.introTime)} 秒`, 'info');
-    }
-
-    // Skip Outro -> auto next episode (once per episode)
-    const eps = getActiveEpisodes(session, activeLineId);
-    if (
-      skipConfig?.enable &&
-      skipConfig.outroTime > 2 &&
-      dur > skipConfig.outroTime + 15 &&
-      pos >= dur - skipConfig.outroTime &&
-      epIdx + 1 < eps.length &&
-      !launchingRef.current &&
-      outroSkippedKeyRef.current !== epTag
-    ) {
-      outroSkippedKeyRef.current = epTag;
-      showToast('已到达片尾阈值，即将自动连播下一集', 'info');
-      window.dispatchEvent(new CustomEvent('prism:skip-outro-next', { detail: { sessionId, nextIdx: epIdx + 1 } }));
-    }
-  }, [
-    session,
-    sessionId,
-    activeLineId,
-    episodeIndex,
-    mpvState.running,
-    mpvState.sessionId,
-    mpvState.episodeIndex,
-    mpvState.timePos,
-    mpvState.duration,
-    skipConfig,
-    showToast,
-  ]);
+    handleLiveTick(getMpvStateSnapshot());
+    return subscribeMpvTelemetry(handleLiveTick);
+  }, [session, sessionId, activeLineId, episodeIndex, skipConfig, showToast]);
 
   // Handle skip-outro auto-advance event using latest startEpisode callback
   useEffect(() => {
@@ -765,13 +819,13 @@ export const PlayPage: React.FC<PlayPageProps> = ({
   const backdropUrl = buildSmartPosterUrl(
     correction?.backdrop || meta.backdrop || tmdbDetail?.backdropPath,
     settings,
-    proxyStats.port,
+    proxyPort,
     'w300'
   );
   const posterUrl = buildSmartPosterUrl(
     correction?.poster || meta.poster || tmdbDetail?.posterPath || doubanDetail?.poster,
     settings,
-    proxyStats.port,
+    proxyPort,
     'w500'
   );
 
@@ -825,7 +879,7 @@ export const PlayPage: React.FC<PlayPageProps> = ({
   useEffect(() => {
     return () => {
       if (!isTauriRuntime()) return;
-      const st = mpvStateRef.current;
+      const st = getMpvStateSnapshot();
       const sess = sessionRef.current;
       if (st.running && st.sessionId === sessionId && sess && st.timePos >= 1) {
         const shouldSave =
@@ -1194,8 +1248,8 @@ export const PlayPage: React.FC<PlayPageProps> = ({
       if (isQuarkSession(session)) {
         const eps = getActiveEpisodes(session, activeLineIdRef.current);
         const curFid = eps[idx]?.rawFid ?? undefined;
-        if (proxyStats.port > 0) {
-          setStreamUrl(buildLocalStreamUrl(proxyStats.port, session.id, idx, undefined, curFid));
+        if (proxyPort > 0) {
+          setStreamUrl(buildLocalStreamUrl(proxyPort, session.id, idx, undefined, curFid));
         }
         void api
           .quarkGetEpisodeQualities(session.id, idx, curFid)
@@ -1259,8 +1313,9 @@ export const PlayPage: React.FC<PlayPageProps> = ({
     if (launchingRef.current) return;
     const isPlayingThis = mpvState.running && mpvState.sessionId === session.id;
     if (!isPlayingThis) return;
+    const liveNow = getMpvStateSnapshot();
     // Never interrupt once user has watched or seeked past the first 25 seconds
-    if (mpvState.timePos >= 25 || (mpvState.episodeIndex ?? episodeIndex) > 0) {
+    if (liveNow.timePos >= 25 || (mpvState.episodeIndex ?? episodeIndex) > 0) {
       deferredSyncAppliedRef.current = true;
       return;
     }
@@ -1307,7 +1362,7 @@ export const PlayPage: React.FC<PlayPageProps> = ({
         });
       }
       if (cancelled || deferredSyncAppliedRef.current || !synced) return;
-      const latest = mpvStateRef.current;
+      const latest = getMpvStateSnapshot();
       if (!latest.running || latest.sessionId !== session.id || latest.timePos >= 25) {
         return;
       }
@@ -1373,7 +1428,6 @@ export const PlayPage: React.FC<PlayPageProps> = ({
     mpvState.episodeIndex,
     mpvState.running,
     mpvState.sessionId,
-    mpvState.timePos,
     persistPlayRecord,
     playRecords,
     session,
@@ -1457,15 +1511,16 @@ export const PlayPage: React.FC<PlayPageProps> = ({
       if (nextIdx < 0) {
         nextIdx = Math.min(episodeIndex, Math.max(0, nextLine.episodes.length - 1));
       }
+      const live = getMpvStateSnapshot();
       const keepPos =
-        mpvState.running && mpvState.sessionId === session.id && session.origin !== 'live'
-          ? mpvState.timePos
+        live.running && live.sessionId === session.id && session.origin !== 'live'
+          ? live.timePos
           : 0;
       setActiveLineId(lineId);
       showToast(`已切换至「${nextLine.name}」`, 'info');
       void startEpisode(nextIdx, { lineId, startSec: keepPos });
     },
-    [activeLineId, episodeIndex, mpvState.running, mpvState.sessionId, mpvState.timePos, session, showToast, startEpisode]
+    [activeLineId, episodeIndex, session, showToast, startEpisode]
   );
 
   const isQuark = isQuarkSession(session);
@@ -1697,12 +1752,6 @@ export const PlayPage: React.FC<PlayPageProps> = ({
     [mpvState.tracks]
   );
 
-  const cacheHitRate = useMemo(() => {
-    const total = proxyStats.cacheHits + proxyStats.cacheMisses;
-    if (total === 0) return '0%';
-    return `${Math.round((proxyStats.cacheHits / total) * 100)}%`;
-  }, [proxyStats.cacheHits, proxyStats.cacheMisses]);
-
   const handleToggleDanmaku = useCallback(() => {
     if (!session) return;
     const hasDm = Boolean(danmakuInfo);
@@ -1733,9 +1782,9 @@ export const PlayPage: React.FC<PlayPageProps> = ({
     const url =
       streamUrl ||
       currentEpisode?.url ||
-      (isQuark && proxyStats.port > 0
+      (isQuark && proxyPort > 0
         ? buildLocalStreamUrl(
-            proxyStats.port,
+            proxyPort,
             sessionId,
             episodeIndex,
             activeQuality || undefined,
@@ -1754,10 +1803,11 @@ export const PlayPage: React.FC<PlayPageProps> = ({
     }
   }, [
     activeQuality,
+    currentEpisode?.rawFid,
     currentEpisode?.url,
     episodeIndex,
     isQuark,
-    proxyStats.port,
+    proxyPort,
     sessionId,
     showToast,
     streamUrl,
@@ -1939,8 +1989,6 @@ export const PlayPage: React.FC<PlayPageProps> = ({
                 episodeLabel={episodeLabel}
                 posterUrl={posterUrl}
                 backdropUrl={backdropUrl}
-                mpvState={mpvState}
-                proxyStats={proxyStats}
                 isCurrentMpv={isCurrentMpv}
                 launching={launching}
                 errorMessage={visibleMpvError}
@@ -1965,14 +2013,14 @@ export const PlayPage: React.FC<PlayPageProps> = ({
                   void startEpisode(episodeIndex, {
                     quality: isQuark ? activeQuality || undefined : undefined,
                     startSec: isCurrentMpv
-                      ? mpvState.timePos
+                      ? getMpvStateSnapshot().timePos
                       : initialMeta?.initialPositionSec ?? 0,
                   })
                 }
                 onSelectQuality={(qName) =>
                   void startEpisode(episodeIndex, {
                     quality: qName,
-                    startSec: isCurrentMpv ? mpvState.timePos : 0,
+                    startSec: isCurrentMpv ? getMpvStateSnapshot().timePos : 0,
                   })
                 }
                 onPrevEpisode={() =>
@@ -2012,40 +2060,14 @@ export const PlayPage: React.FC<PlayPageProps> = ({
               >
                 <div className="flex items-center justify-between gap-2 flex-nowrap lg:flex-wrap">
                   {/* Left: Compact Local Multi-Thread Proxy Telemetry */}
-                  <div
-                    className={`flex items-center gap-2 text-[11px] font-mono whitespace-nowrap ${
-                      useLightText ? 'text-white/80' : 'text-gray-600 dark:text-gray-300'
-                    }`}
-                  >
-                    <span className="inline-flex items-center gap-1 text-green-500 dark:text-green-400 font-semibold">
-                      <Activity className="w-3.5 h-3.5" />
-                      {formatSpeed(proxyStats.speedBytesPerSec)}
-                    </span>
-                    <span className="opacity-35">|</span>
-                    <span>{proxyStats.activeChunkRequests} 并发</span>
-                    <span className="opacity-35 hidden sm:inline">|</span>
-                    <span className="hidden sm:inline">命中 {cacheHitRate}</span>
-                    <span className="opacity-35 hidden xl:inline">|</span>
-                    <span className="hidden xl:inline opacity-75">
-                      缓存 {formatBytes(proxyStats.cacheBytes)}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await api.clearProxyCache();
+                  <PlayProxyThroughputStrip
+                    useLightText={useLightText}
+                    onClearCache={() => {
+                      void api.clearProxyCache().then(() => {
                         showToast('已清空本地代理分片缓存', 'info');
-                      }}
-                      title="清空本地代理分片缓存"
-                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] transition-colors ${
-                        useLightText
-                          ? 'bg-white/10 hover:bg-white/20 text-white/90'
-                          : 'bg-gray-200/70 hover:bg-gray-300/70 dark:bg-gray-700 dark:hover:bg-gray-600'
-                      }`}
-                    >
-                      <RotateCcw className="w-2.5 h-2.5" />
-                      <span>清缓存</span>
-                    </button>
-                  </div>
+                      });
+                    }}
+                  />
 
                   {/* Right: Compact action buttons (embedded playback only) */}
                   <div className="flex items-center gap-1.5 flex-nowrap flex-shrink-0">
@@ -2171,7 +2193,6 @@ export const PlayPage: React.FC<PlayPageProps> = ({
               episodeProgress={episodeProgress}
               episodeTitleCorrection={epCorrection}
               offlineEpisodeIndices={offlineIndices}
-              currentTimePos={isCurrentMpv ? mpvState.timePos : 0}
               onSwitchSession={(nextSess, preservePosSec, lineId) => {
                 putUnifiedSession(nextSess);
                 const nextLineId = lineId || nextSess.activeLineId;
@@ -2181,11 +2202,13 @@ export const PlayPage: React.FC<PlayPageProps> = ({
                   seasonNumber: currentEpisode?.season,
                   fallbackIndex: episodeIndex,
                 });
+                const livePos = isCurrentMpv ? getMpvStateSnapshot().timePos : 0;
+                const candidatePos = preservePosSec > 3 ? preservePosSec : livePos;
                 const savedPos =
                   episodeProgress[String(episodeIndex)]?.positionSec ??
                   meta.initialPositionSec ??
                   0;
-                const effectivePos = preservePosSec > 3 ? preservePosSec : savedPos;
+                const effectivePos = candidatePos > 3 ? candidatePos : savedPos;
                 navigate({
                   name: 'play',
                   sessionId: nextSess.id,
@@ -2377,9 +2400,7 @@ export const PlayPage: React.FC<PlayPageProps> = ({
                     <div>硬解: {mpvState.videoParams.hwdecCurrent}</div>
                   )}
                   <div>渲染: 内嵌播放</div>
-                  <div>代理: 127.0.0.1:{proxyStats.port || '—'}</div>
-                  <div>已传输: {formatBytes(proxyStats.totalBytesDownloaded)}</div>
-                  <div>403 续签: {proxyStats.urlRefreshes} 次</div>
+                  <PlayProxyTechStats />
                 </div>
               </span>
 
