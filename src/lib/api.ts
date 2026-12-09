@@ -68,13 +68,13 @@ import type {
   ProxyStats,
   QuarkPlayUrlItem,
   QuarkTransferResult,
-  SavedQuarkFileRecord,
   ScheduledTaskInfo,
   ScheduledTaskLogEntry,
   ScheduledTaskTriggerResult,
   ScriptResolvedPlayUrl,
   SearchStreamStartResponse,
   SearchSuggestionItem,
+  ShaderPresetInfo,
   SkipConfig,
   SmartRecommendationsResponse,
   SourceProbeCandidate,
@@ -277,10 +277,6 @@ export const api = {
     invoke<UnifiedPlaySession>('quark_get_session_unified', { sessionId }),
   quarkTransferShare: (shareUrl: string, passcode?: string, savePath?: string) =>
     invoke<QuarkTransferResult>('quark_transfer_share', { shareUrl, passcode, savePath }),
-  quarkListSavedFiles: () => invoke<SavedQuarkFileRecord[]>('quark_list_saved_files'),
-  quarkDeleteSavedFiles: (savedFids: string[]) =>
-    invoke<number>('quark_delete_saved_files', { savedFids }),
-  quarkRunLruCleanup: () => invoke<number>('quark_run_lru_cleanup'),
   quarkGetEpisodeQualities: (sessionId: string, episodeIndex: number) =>
     invoke<QuarkPlayUrlItem[]>('quark_get_episode_qualities', { sessionId, episodeIndex }),
   quarkDownloadSubtitle: (sessionId: string, subtitleFid: string) =>
@@ -292,7 +288,6 @@ export const api = {
     episodeIndex: number;
     quality?: string;
     startSec?: number;
-    danmakuAssPath?: string;
     autoLoadSubtitles?: boolean;
     displayTitle?: string;
   }) => invoke<StartPlayResponse>('play_quark_episode', params),
@@ -657,6 +652,9 @@ export const api = {
   mpvSetSubDelay: (delaySec: number) => invoke<void>('mpv_set_sub_delay', { delaySec }),
   mpvSetSubScale: (scale: number) => invoke<void>('mpv_set_sub_scale', { scale }),
   mpvSetSubPos: (pos: number) => invoke<void>('mpv_set_sub_pos', { pos }),
+  mpvListShaderPresets: () => invoke<ShaderPresetInfo[]>('mpv_list_shader_presets'),
+  mpvSetShader: (preset: string, scale?: number, persist = true) =>
+    invoke<MpvState>('mpv_set_shader', { preset, scale, persist }),
   danmakuGetComments: (
     episodeId: number,
     traditionalToSimplified?: boolean,
@@ -718,7 +716,6 @@ export const api = {
     episodeIndex: number;
     quality?: string;
     startSec?: number;
-    danmakuAssPath?: string | null;
     displayTitle?: string;
   }) => invoke<MpvPlayMediaResponse>('netdisk_play_episode', params),
   netdiskListSavedFiles: (provider?: string) =>

@@ -39,7 +39,6 @@ pub struct MediaLaunchSpec<'a> {
     pub episode_index: usize,
     pub start_sec: f64,
     pub subtitle_paths: Vec<String>,
-    pub danmaku_ass_path: Option<String>,
     pub is_live: bool,
     pub active_quality: String,
     pub routing: ProxyRouting<'a>,
@@ -144,7 +143,6 @@ pub async fn launch_media_on_mpv(
                 spec.start_sec.max(0.0)
             },
             subtitle_paths: spec.subtitle_paths,
-            danmaku_ass_path: spec.danmaku_ass_path,
             headers: mpv_headers,
             is_live: spec.is_live,
         })

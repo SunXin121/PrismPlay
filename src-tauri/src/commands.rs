@@ -5,9 +5,9 @@ use crate::models::{
     DanmakuLoadedInfo, DanmakuMatchItem, DanmakuMemoryRecord, DanmakuSettings, DatabaseInfo,
     EmbeddedViewportRect, EpisodeFilterConfig, EpisodeTitleCorrection, FavoriteItem,
     MpvDetectInfo, MpvPlayMediaRequest, MpvPlayMediaResponse, MpvState, PansouSearchResult,
-    PlayRecord, ProxyStats, QuarkPlayUrlItem, QuarkTransferResult, SavedQuarkFileRecord,
-    ScheduledTaskInfo, ScheduledTaskLogEntry, ScheduledTaskTriggerResult, SkipConfig, TmdbDetail,
-    TmdbEpisode, TmdbPagedResult, UnifiedPlaySession,
+    PlayRecord, ProxyStats, QuarkPlayUrlItem, QuarkTransferResult, ScheduledTaskInfo,
+    ScheduledTaskLogEntry, ScheduledTaskTriggerResult, SkipConfig, TmdbDetail, TmdbEpisode,
+    TmdbPagedResult, UnifiedPlaySession,
 };
 use crate::playback::{launch_media_on_mpv, MediaLaunchSpec, ProxyRouting};
 use crate::quark::assert_cookie_safe;
@@ -133,31 +133,6 @@ pub async fn quark_transfer_share(
 }
 
 #[tauri::command]
-pub async fn quark_list_saved_files(
-    state: State<'_, AppState>,
-) -> AppResult<Vec<SavedQuarkFileRecord>> {
-    state.db.list_saved_quark_files()
-}
-
-#[tauri::command]
-pub async fn quark_delete_saved_files(
-    state: State<'_, AppState>,
-    saved_fids: Vec<String>,
-) -> AppResult<usize> {
-    let settings = state.db.load_settings()?;
-    state
-        .quark
-        .delete_drive_files(&settings.quark.cookie, &saved_fids)
-        .await
-}
-
-#[tauri::command]
-pub async fn quark_run_lru_cleanup(state: State<'_, AppState>) -> AppResult<usize> {
-    let settings = state.db.load_settings()?;
-    state.quark.run_lru_cleanup(&settings.quark, None).await
-}
-
-#[tauri::command]
 pub async fn quark_get_episode_qualities(
     state: State<'_, AppState>,
     session_id: String,
@@ -201,7 +176,6 @@ pub async fn quark_download_subtitle(
 
 // ─── Playback (Lazy-save → Proxy → MPV IPC) ──────────────────────────────────
 
-#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn play_quark_episode(
     state: State<'_, AppState>,
@@ -209,7 +183,6 @@ pub async fn play_quark_episode(
     episode_index: usize,
     quality: Option<String>,
     start_sec: Option<f64>,
-    danmaku_ass_path: Option<String>,
     auto_load_subtitles: Option<bool>,
     display_title: Option<String>,
 ) -> AppResult<StartPlayResponse> {
@@ -288,7 +261,6 @@ pub async fn play_quark_episode(
             episode_index,
             start_sec: start_sec.unwrap_or(0.0),
             subtitle_paths: downloaded_subtitles.clone(),
-            danmaku_ass_path,
             is_live: false,
             active_quality: active_quality.clone(),
             routing: ProxyRouting::Direct { headers: None },
@@ -403,7 +375,6 @@ pub async fn mpv_play_media(
             episode_index: request.episode_index,
             start_sec: request.start_sec.unwrap_or(0.0),
             subtitle_paths: request.subtitles,
-            danmaku_ass_path: request.danmaku_ass_path,
             is_live: request.is_live,
             active_quality,
             routing,
@@ -600,7 +571,7 @@ pub async fn danmaku_load_to_mpv(
 
     let info = state
         .danmaku
-        .load_and_compile_ass(
+        .load_episode_comments(
             &dm_cfg,
             episode_id,
             anime_id,
@@ -615,11 +586,7 @@ pub async fn danmaku_load_to_mpv(
     }
 
     if apply_to_mpv.unwrap_or(true) {
-        let show = visible.unwrap_or(true);
-        if let Err(e) = state.mpv.apply_danmaku_ass(&info.ass_path, show).await {
-            tracing::warn!("[danmaku] failed to apply ASS to mpv: {e}");
-            return Err(e);
-        }
+        state.mpv.set_danmaku_visible(visible.unwrap_or(true)).await?;
     }
 
     Ok(info)

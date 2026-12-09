@@ -998,8 +998,9 @@ impl NetDiskManager {
             } else {
                 nd.uc.save_path.trim()
             };
+            let folder_path = format!("{root}/uc_{pwd_id}");
             let folder_fid = self
-                .uc_ensure_dir(&cookie, &ut, &format!("{root}/uc_{pwd_id}"))
+                .uc_ensure_dir(&cookie, &ut, &folder_path)
                 .await?;
             let save_url = Self::uc_api_url("/share/sharepage/save", &ut, "");
             let save_resp = self
@@ -1061,6 +1062,7 @@ impl NetDiskManager {
                 file_name: file_name.to_string(),
                 size,
                 folder_fid,
+                folder_path,
                 last_accessed_at: now,
                 created_at: now,
             });

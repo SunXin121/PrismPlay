@@ -17,6 +17,7 @@ use crate::quark::QuarkService;
 use crate::scheduler::TaskScheduler;
 use crate::script_engine::ScriptEngineService;
 use crate::search_stream::SearchStreamManager;
+use crate::shader::ShaderManager;
 use crate::speed_test::SpeedTestService;
 use crate::tmdb::TmdbService;
 use crate::tvbox::TvBoxService;
@@ -46,6 +47,7 @@ pub struct AppState {
     pub douban: Arc<DoubanService>,
     pub anime: Arc<AnimeScheduleService>,
     pub search_stream: Arc<SearchStreamManager>,
+    pub shaders: Arc<ShaderManager>,
     pub speed_test: Arc<SpeedTestService>,
     pub mpv: Arc<MpvController>,
     pub subtitle_cache_dir: PathBuf,
@@ -70,6 +72,12 @@ impl AppState {
         self.scripts.clear_cache_all();
         self.search_stream.clear_cache();
         self.speed_test.clear_cache();
+        if let Ok((mode, scale, paths)) = self
+            .shaders
+            .resolve_shader_paths(&settings.mpv.shader_preset, settings.mpv.shader_scale)
+        {
+            let _ = self.mpv.apply_shaders(&mode, scale, paths).await;
+        }
         let _ = self.scheduler.update_task(
             "config_subscription",
             Some(settings.sources.subscription.auto_update),

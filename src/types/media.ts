@@ -111,7 +111,6 @@ export interface MpvPlayMediaRequest {
   headers?: MediaHttpHeaders | null;
   startSec?: number;
   subtitles?: string[];
-  danmakuAssPath?: string | null;
   proxyMode?: Extensible<'none' | 'auto' | 'stream' | 'vod_m3u8' | 'live_m3u8'>;
   sourceKey?: string | null;
   isLive?: boolean;
@@ -199,7 +198,6 @@ export interface DanmakuLoadedInfo {
   totalCount: number;
   filteredCount: number;
   renderedCount: number;
-  assPath: string;
   fromCache: boolean;
   heatmap?: DanmakuHeatmapData | null;
 }
@@ -398,7 +396,6 @@ export interface MpvState {
   sessionId?: string | null;
   episodeIndex?: number | null;
   mediaTitle: string;
-  danmakuSid?: number | null;
   danmakuVisible: boolean;
   tracks: MpvTrack[];
   videoParams: MpvVideoParams;

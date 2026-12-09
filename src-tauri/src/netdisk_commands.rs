@@ -69,7 +69,6 @@ pub async fn netdisk_resolve_episode_url(
         .await
 }
 
-#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn netdisk_play_episode(
     state: State<'_, AppState>,
@@ -77,7 +76,6 @@ pub async fn netdisk_play_episode(
     episode_index: usize,
     quality: Option<String>,
     start_sec: Option<f64>,
-    danmaku_ass_path: Option<String>,
     display_title: Option<String>,
 ) -> AppResult<MpvPlayMediaResponse> {
     let settings = state.db.load_settings()?;
@@ -119,7 +117,6 @@ pub async fn netdisk_play_episode(
             episode_index,
             start_sec: start_sec.unwrap_or(0.0),
             subtitle_paths: Vec::new(),
-            danmaku_ass_path,
             is_live: false,
             active_quality: resolved.active_quality,
             routing,

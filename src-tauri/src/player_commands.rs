@@ -3,9 +3,10 @@ use crate::filename::is_video_file;
 use crate::http_client::{build_sanitized_headers, ssrf_redirect_policy, DEFAULT_BROWSER_UA};
 use crate::models::{
     DanmakuFilterRule, DanmakuHeatmapData, DanmakuLoadedInfo, DanmakuRenderItem, DanmakuSettings,
-    FavoriteUpdateCheckSummary, MediaHttpHeaders, PreparedSubtitleInfo, SourceProbeCandidate,
-    SourceProbeResult,
+    FavoriteUpdateCheckSummary, MediaHttpHeaders, MpvState, PreparedSubtitleInfo, ShaderPresetInfo,
+    SourceProbeCandidate, SourceProbeResult,
 };
+use crate::shader::ShaderManager;
 use crate::ssrf::parse_proxy_url;
 use crate::state::AppState;
 use crate::subtitle::prepare_local_subtitle;
@@ -248,6 +249,47 @@ pub async fn mpv_set_sub_pos(state: State<'_, AppState>, pos: f64) -> AppResult<
     state.mpv.set_sub_pos(pos).await
 }
 
+// ─── Anime4K GLSL Super-Resolution Switcher ──────────────────────────────────
+
+#[tauri::command]
+pub async fn mpv_list_shader_presets() -> AppResult<Vec<ShaderPresetInfo>> {
+    Ok(ShaderManager::list_presets())
+}
+
+#[tauri::command]
+pub async fn mpv_set_shader(
+    state: State<'_, AppState>,
+    preset: String,
+    scale: Option<f64>,
+    persist: Option<bool>,
+) -> AppResult<MpvState> {
+    let target_scale = scale.unwrap_or_else(|| state.mpv.snapshot().active_shader_scale);
+    let (norm_mode, norm_scale, paths) = state
+        .shaders
+        .resolve_shader_paths(&preset, target_scale)?;
+    state
+        .mpv
+        .apply_shaders(&norm_mode, norm_scale, paths)
+        .await?;
+
+    if persist.unwrap_or(true) {
+        let mut settings = state.db.load_settings()?;
+        if settings.mpv.shader_preset != norm_mode
+            || (settings.mpv.shader_scale - norm_scale).abs() > 0.01
+        {
+            settings.mpv.shader_preset = norm_mode.clone();
+            settings.mpv.shader_scale = norm_scale;
+            state.db.save_settings(&settings)?;
+        }
+    }
+
+    tracing::info!(
+        "[shader] {}",
+        ShaderManager::display_label(&norm_mode, norm_scale)
+    );
+    Ok(state.mpv.snapshot())
+}
+
 // ─── T3.7 Danmaku Heatmap, Preload, Local XML Import & Filter I/O ────────────
 
 #[tauri::command]
@@ -319,10 +361,7 @@ pub async fn danmaku_import_xml(
         .await?;
 
     if apply_to_mpv.unwrap_or(true) {
-        let _ = state
-            .mpv
-            .apply_danmaku_ass(&info.ass_path, visible.unwrap_or(true))
-            .await;
+        let _ = state.mpv.set_danmaku_visible(visible.unwrap_or(true)).await;
     }
     Ok(info)
 }

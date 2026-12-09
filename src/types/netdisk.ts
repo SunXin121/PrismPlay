@@ -18,18 +18,6 @@ export interface QuarkTransferResult {
   skipped: boolean;
 }
 
-export interface SavedQuarkFileRecord {
-  savedFid: string;
-  shareId: string;
-  shareFileFid: string;
-  folderFid: string;
-  folderPath: string;
-  fileName: string;
-  fileSize: number;
-  createdAt: number;
-  lastPlayedAt: number;
-}
-
 export interface DetectedNetdiskLink {
   provider: string;
   displayName: string;
@@ -55,6 +43,7 @@ export interface NetdiskSavedFileRecord {
   fileName: string;
   size: number;
   folderFid: string;
+  folderPath: string;
   lastAccessedAt: number;
   createdAt: number;
 }

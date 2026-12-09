@@ -39,27 +39,25 @@
 - **Decision**: Isolate `ToastProvider`, `PlayerTelemetryProvider` (`mpvState`, `proxyStats`), `PlayerViewportProvider` (`videoCutout`), `DownloadStoreProvider`, and ref-backed LRU session/danmaku caches so high-frequency and localized updates only re-render actual subscribers; wrap 14 routes and 10 settings tabs in `React.lazy` + `<Suspense>` (cutting `index.js` by `-55.6%` to `393.97 kB`); and rewrite `src/lib/opencc.ts` on `opencc-js/core` + slim dictionaries (cutting lazy OpenCC chunks by `-90.5%` to `114.77 kB`).
 
 ### ADR-009: Prune Zero-Caller Dead IPC Commands & Unify Quark onto `UnifiedPlaySession`
-- **Context**: 24 registered Tauri commands and mirrored `api.*` methods had zero callers anywhere in `src/` or tests, including unrestricted raw `get/set/delete/list_global_kv` and arbitrary-path `subtitle_convert_file` commands; meanwhile `appStore.tsx` and `PlayPage.tsx` still maintained legacy `QuarkSessionInfo` state parallel to `UnifiedPlaySession`.
-- **Decision**: Migrate Quark session handling onto `UnifiedPlaySession` (`quark_open_share_unified` / `quark_get_session_unified` or `netdisk_*`), deleting `sessionCache: Record<string, QuarkSessionInfo>` and `quarkSessionToUnified` in TS, and delete all verified zero-caller dead IPC commands and unused exports.
+- **Context**: 27 registered Tauri commands and mirrored `api.*` methods were either dead or redundant parallel Quark-only endpoints (`quark_open_share`, `quark_get_session`, `quark_list_saved_files`, `quark_delete_saved_files`, `quark_run_lru_cleanup`), including unrestricted raw `get/set/delete/list_global_kv` and arbitrary-path `subtitle_convert_file` commands.
+- **Decision**: Migrate Quark session handling onto `UnifiedPlaySession` and Quark temp-file management onto unified `netdisk_*_saved_files` / `netdisk_run_lru_cleanup`, and delete all 27 dead or redundant IPC commands and unused exports.
+
+### ADR-010: Wire Anime4K GLSL Super-Resolution Switcher into Player Control Bar (Confirmed `P-001`)
+- **Context**: `ShaderManager` (`src-tauri/src/shader.rs`) implemented 6 Anime4K GLSL presets (`Mode A/B/C/A+A/B+B/C+A`) and 4 upscale multipliers (`1.5x/2x/3x/4x`), and `AppSettings.mpv` / `MpvState` carried `shaderPreset` / `shaderScale`, but `MpvController` and `EmbeddedPlayerOverlay` were not wired.
+- **Decision**: Manage `ShaderManager` in `AppState`, wire `MpvController::{init_shader_config, apply_shaders}` (`["set_property", "glsl-shaders", paths]`, re-applied automatically on new `libmpv` instance launches and settings imports/resets), expose `mpv_list_shader_presets` & `mpv_set_shader`, and build an interactive Anime4K Super-Resolution popover + telemetry badge in `EmbeddedPlayerOverlay.tsx`.
+
+### ADR-011: Retire Legacy ASS Danmaku Compiler in Favor of Canonical Canvas Engine (Confirmed `P-002`)
+- **Context**: Embedded `libmpv` renders danmaku via the display-refresh WebView `<canvas>` overlay (`60/120/144Hz`) to eliminate 24fps video-rate ASS scrolling judder, leaving `compile_danmaku_to_ass`, `apply_danmaku_ass`, `danmaku_ass_path`, `ass_path`, and `danmaku_sid` as dead parallel complexity.
+- **Decision**: Delete the ASS vector danmaku compiler, remove `ass_dir` / `danmaku_ass` cache directory creation (and clean up any legacy `danmaku_ass` cache directory on startup), strip `danmaku_ass_path` / `ass_path` / `danmaku_sid` across Rust & TypeScript contracts, and update `README.md` to document the single canonical high-refresh Canvas danmaku engine.
+
+### ADR-012: SQLite Schema v9 — Consolidate Transfer Ledgers & Drop Legacy Empty Tables (Confirmed `P-003`)
+- **Context**: Schema v1 `saved_quark_files` and Schema v5 `netdisk_saved_files` tracked identical temporary cloud-drive transfers in two separate tables/models/IPC sets, while `anime_subscriptions` and `anime_downloaded_episodes` were unused empty tables.
+- **Decision**: Introduce transactional SQLite Migration `v9` (`CURRENT_SCHEMA_VERSION = 9`), adding `folder_path` to `netdisk_saved_files`, losslessly migrating all existing `saved_quark_files` rows under `provider = 'quark'`, dropping `saved_quark_files`, `anime_subscriptions`, and `anime_downloaded_episodes`, deleting `SavedQuarkFileRecord`, and unifying `QuarkService` and `QuarkSettingsSection.tsx` onto `NetdiskSavedFileRecord` and `netdisk_{list,delete}_saved_files` / `netdisk_run_lru_cleanup`.
 
 ---
 
 ## Pending Product / Breaking Decisions (`待确认事项`)
 
-The following items involve user-facing product scope or irreversible on-disk schema changes. Per governance rules, existing compatibility and tests are preserved while recording them clearly for product owner confirmation:
-
-1. **P-001: Anime4K GLSL Super-Resolution (`src-tauri/src/shader.rs`) — Wire UI vs Retire Feature**
-   - *Observation*: `README.md` advertises 6 built-in Anime4K GLSL presets (`Mode A/B/C/A+A/B+B/C+A`), and `shader.rs` (`ShaderManager`) is fully implemented and unit-tested, while `MpvSettings` / `MpvState` contain `shaderPreset` and `shaderScale` fields. However, `MpvController` never invokes `ShaderManager` (`change-list glsl-shaders set ...`), and `EmbeddedPlayerOverlay` has no shader selector popover.
-   - *Current Safe Handling*: Keep `shader.rs` unit-tested and clean of warnings; await product decision on whether to expose an Anime4K shader switcher in `EmbeddedPlayerOverlay` (note GPU/VRAM impact on integrated GPUs) or remove `shader.rs` and the corresponding `README.md` claim.
-
-2. **P-002: ASS Vector Danmaku Compiler (`danmaku::compile_danmaku_to_ass`) — Dual-Engine Toggle vs Full Retirement**
-   - *Observation*: `README.md` mentions both Canvas overlay danmaku and Rust-compiled anti-collision ASS vector danmaku, but `MpvController::apply_danmaku_ass` intentionally disables ASS subtitles during embedded playback in favor of display-refresh WebView `<canvas>` rendering (avoiding 24fps video-rate scrolling judder). Previously, `danmaku.rs` still compiled and wrote unused `danmaku_*.ass` files to disk on every load.
-   - *Current Safe Handling*: Stop writing unused `.ass` files to disk during Canvas playback and unify the comment filtering/Trad->Simp/downsampling pipeline so zero duplicate logic or disk bloat occurs, while preserving `compile_danmaku_to_ass` and its tests pending product confirmation on whether to offer an optional "ASS Render Mode" toggle or delete the ASS compiler.
-
-3. **P-003: Legacy SQLite Tables (`anime_subscriptions`, `anime_downloaded_episodes`, Dual `saved_quark_files` / `netdisk_saved_files`)**
-   - *Observation*: Schema v5 created `anime_subscriptions` and `anime_downloaded_episodes` (currently unused), and Phase 0 `saved_quark_files` coexists with Phase 4 `netdisk_saved_files`.
-   - *Current Safe Handling*: Do not drop tables in existing user SQLite databases without an explicit schema v9 migration decision, ensuring full downgrade/backup safety; unify UI and service layers cleanly in code.
-
-4. **P-004: WebView CSP Policy (`tauri.conf.json` `"csp": null`) vs Arbitrary User-Configured Media/Poster Origins**
+1. **P-004: WebView CSP Policy (`tauri.conf.json` `"csp": null`) vs Arbitrary User-Configured Media/Poster Origins**
    - *Observation*: `tauri.conf.json` sets `"csp": null` so WebView `<img>` tags can render posters directly from user-configured CMS/TMDB/Douban/IPTV domains alongside the local sliding-window Rust proxy (`http://127.0.0.1:<port>`, protected by a per-process random token and minimal Tauri capabilities in `capabilities/default.json`).
    - *Current Safe Handling*: All remote script execution (`script_engine`, `tvbox`, `ad_filter`) is strictly isolated inside Rust `rquickjs` sandboxes with 64 MiB memory caps, timeouts, and SSRF guards rather than WebView JS, and raw `global_kv` / arbitrary-file IPC commands have been pruned. If product decides to route 100% of external `<img>` loads exclusively through `LocalProxyServer`, a strict `default-src 'self'; img-src 'self' data: http://127.0.0.1:*` CSP can be enabled in a future release.

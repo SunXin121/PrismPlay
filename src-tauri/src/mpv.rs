@@ -11,7 +11,6 @@ use crate::models::{
 use crate::ssrf::sanitize_header_value;
 use parking_lot::{Mutex as SyncMutex, RwLock};
 use serde_json::{json, Value};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -172,7 +171,6 @@ pub struct PlayLaunchOptions {
     pub episode_index: usize,
     pub start_sec: f64,
     pub subtitle_paths: Vec<String>,
-    pub danmaku_ass_path: Option<String>,
     /// Optional custom HTTP headers (UA / Referer / Origin / Cookie / extra)
     pub headers: Option<MediaHttpHeaders>,
     /// True for live streams (IPTV / WebLive) where seeking to `start_sec` should be skipped
@@ -197,8 +195,8 @@ pub struct MpvController {
     state: Arc<RwLock<MpvState>>,
     process: Arc<Mutex<Option<ActiveProcess>>>,
     req_id: AtomicU64,
-    danmaku_path: Arc<RwLock<Option<String>>>,
     pending_subtitles: Arc<SyncMutex<Vec<String>>>,
+    shader_paths: Arc<SyncMutex<Vec<String>>>,
     embedded: Arc<SyncMutex<Option<Arc<EmbeddedMpvHost>>>>,
     dovi_filter_active: Arc<AtomicBool>,
 }
@@ -220,8 +218,8 @@ impl MpvController {
             state: Arc::new(RwLock::new(init)),
             process: Arc::new(Mutex::new(None)),
             req_id: AtomicU64::new(1),
-            danmaku_path: Arc::new(RwLock::new(None)),
             pending_subtitles: Arc::new(SyncMutex::new(Vec::new())),
+            shader_paths: Arc::new(SyncMutex::new(Vec::new())),
             embedded: Arc::new(SyncMutex::new(None)),
             dovi_filter_active: Arc::new(AtomicBool::new(false)),
         }
@@ -229,6 +227,37 @@ impl MpvController {
 
     pub fn set_embedded_host(&self, host: Arc<EmbeddedMpvHost>) {
         *self.embedded.lock() = Some(host);
+    }
+
+    /// Initialize persisted Anime4K shader state at application startup before any media plays.
+    pub fn init_shader_config(&self, preset: &str, scale: f64, paths: Vec<String>) {
+        {
+            let mut st = self.state.write();
+            st.active_shader_preset = preset.to_string();
+            st.active_shader_scale = scale;
+        }
+        *self.shader_paths.lock() = paths;
+    }
+
+    /// Apply or clear Anime4K GLSL user shaders in running embedded `libmpv` and broadcast state.
+    pub async fn apply_shaders(
+        &self,
+        preset: &str,
+        scale: f64,
+        paths: Vec<String>,
+    ) -> AppResult<()> {
+        {
+            let mut st = self.state.write();
+            st.active_shader_preset = preset.to_string();
+            st.active_shader_scale = scale;
+        }
+        *self.shader_paths.lock() = paths.clone();
+        if self.process.lock().await.is_some() {
+            self.send_command(json!(["set_property", "glsl-shaders", paths]))
+                .await?;
+        }
+        self.emit_state();
+        Ok(())
     }
 
     pub fn set_viewport(&self, rect: EmbeddedViewportRect) {
@@ -344,9 +373,6 @@ impl MpvController {
             }
         };
 
-        // Embedded libmpv renders danmaku on the display-refresh WebView Canvas overlay
-        // instead of video-rate ASS subtitles to eliminate 24fps scrolling judder/ghosting.
-        *self.danmaku_path.write() = opts.danmaku_ass_path.clone();
         *self.pending_subtitles.lock() = opts.subtitle_paths.clone();
 
         {
@@ -359,7 +385,6 @@ impl MpvController {
             st.time_pos = opts.start_sec.max(0.0);
             st.duration = 0.0;
             st.cache_duration = 0.0;
-            st.danmaku_sid = None;
             st.last_error = None;
             st.tracks.clear();
         }
@@ -376,7 +401,6 @@ impl MpvController {
             }
             warn!("[embedded-mpv] existing IPC channel closed, restarting libmpv");
             self.stop().await?;
-            *self.danmaku_path.write() = opts.danmaku_ass_path.clone();
             *self.pending_subtitles.lock() = opts.subtitle_paths.clone();
         }
 
@@ -429,7 +453,6 @@ impl MpvController {
         let app = self.app.clone();
         let state = self.state.clone();
         let process_ref = self.process.clone();
-        let dm_path_ref = self.danmaku_path.clone();
         let pending_subs_ref = self.pending_subtitles.clone();
         let dovi_flag_ref = self.dovi_filter_active.clone();
         dovi_flag_ref.store(false, Ordering::Release);
@@ -442,7 +465,6 @@ impl MpvController {
             run_ipc_loop(
                 app.clone(),
                 state.clone(),
-                dm_path_ref,
                 pending_subs_ref,
                 dovi_flag_ref,
                 rd,
@@ -470,7 +492,6 @@ impl MpvController {
                 st.connected = false;
                 st.embedded_active = false;
                 st.paused = false;
-                st.danmaku_sid = None;
                 st.tracks.clear();
                 st.video_params = MpvVideoParams::default();
                 let _ = app.emit("mpv:state", st.clone());
@@ -494,6 +515,14 @@ impl MpvController {
         }
         if saved_muted {
             let _ = send_json_cmd(&cmd_tx, self.next_id(), json!(["set_property", "mute", true]));
+        }
+        let saved_shaders = self.shader_paths.lock().clone();
+        if !saved_shaders.is_empty() {
+            let _ = send_json_cmd(
+                &cmd_tx,
+                self.next_id(),
+                json!(["set_property", "glsl-shaders", saved_shaders]),
+            );
         }
         self.send_loadfile(&cmd_tx, opts)?;
         Ok(())
@@ -645,42 +674,6 @@ impl MpvController {
         }
     }
 
-    /// Embedded playback renders danmaku on the display-refresh WebView Canvas overlay,
-    /// so we update visibility state and remove any stray ASS danmaku subtitle track.
-    pub async fn apply_danmaku_ass(&self, ass_path: &str, visible: bool) -> AppResult<()> {
-        let prev_path = self.danmaku_path.read().clone();
-        let existing_dm_sids = {
-            let mut st = self.state.write();
-            st.danmaku_visible = visible;
-            let mut ids: Vec<i64> = st
-                .tracks
-                .iter()
-                .filter(|t| {
-                    t.track_type == "sub"
-                        && (t.title.contains("PrismPlay 弹幕")
-                            || Some(t.id) == st.danmaku_sid
-                            || t.external_filename.as_deref().is_some_and(|p| {
-                                p == ass_path || prev_path.as_deref() == Some(p)
-                            }))
-                })
-                .map(|t| t.id)
-                .collect();
-            ids.sort_unstable();
-            ids.dedup();
-            st.danmaku_sid = None;
-            ids
-        };
-        *self.danmaku_path.write() = Some(ass_path.to_string());
-
-        if self.process.lock().await.is_some() {
-            for old_sid in existing_dm_sids {
-                let _ = self.send_command(json!(["sub-remove", old_sid])).await;
-            }
-        }
-        self.emit_state();
-        Ok(())
-    }
-
     pub async fn set_danmaku_visible(&self, visible: bool) -> AppResult<()> {
         self.state.write().danmaku_visible = visible;
         self.emit_state();
@@ -751,7 +744,6 @@ impl MpvController {
             st.connected = false;
             st.embedded_active = false;
             st.paused = false;
-            st.danmaku_sid = None;
             st.tracks.clear();
             st.video_params = MpvVideoParams::default();
             st.last_error = None;
@@ -793,7 +785,6 @@ fn send_json_cmd(
 async fn run_ipc_loop<R, W>(
     app: AppHandle,
     state: Arc<RwLock<MpvState>>,
-    danmaku_path: Arc<RwLock<Option<String>>>,
     pending_subtitles: Arc<SyncMutex<Vec<String>>>,
     dovi_filter_active: Arc<AtomicBool>,
     reader: R,
@@ -882,7 +873,6 @@ async fn run_ipc_loop<R, W>(
             "property-change" => {
                 let name = v.get("name").and_then(Value::as_str).unwrap_or("");
                 let data = v.get("data").unwrap_or(&Value::Null);
-                let mut remove_dup_dm_sids: Vec<i64> = Vec::new();
                 let mut dovi_check: Option<(Option<String>, Option<i64>)> = None;
 
                 {
@@ -940,10 +930,6 @@ async fn run_ipc_loop<R, W>(
                         }
                         "track-list" => {
                             if let Some(arr) = data.as_array() {
-                                let dm_target = danmaku_path.read().clone();
-                                let dm_target_name = dm_target.as_deref().and_then(|p| {
-                                    PathBuf::from(p).file_name().map(|n| n.to_os_string())
-                                });
                                 let mut tracks = Vec::with_capacity(arr.len());
                                 let mut active_vid_id: Option<i64> = None;
                                 let mut active_dv_profile: Option<i64> = None;
@@ -992,24 +978,6 @@ async fn run_ipc_loop<R, W>(
                                         }
                                     }
 
-                                    if ttype == "sub" {
-                                        let is_dm = title.contains("PrismPlay 弹幕")
-                                            || ext_fn
-                                                .as_deref()
-                                                .map(|b| {
-                                                    dm_target.as_deref() == Some(b)
-                                                        || dm_target_name.is_some()
-                                                            && PathBuf::from(b)
-                                                                .file_name()
-                                                                .map(|n| n.to_os_string())
-                                                                == dm_target_name
-                                                })
-                                                .unwrap_or(false);
-                                        if is_dm {
-                                            remove_dup_dm_sids.push(id);
-                                        }
-                                    }
-
                                     tracks.push(MpvTrack {
                                         id,
                                         track_type: ttype,
@@ -1021,7 +989,6 @@ async fn run_ipc_loop<R, W>(
                                         external_filename: ext_fn,
                                     });
                                 }
-                                st.danmaku_sid = None;
                                 st.tracks = tracks;
                                 st.video_params.dolby_vision_profile = active_dv_profile;
                                 if active_vid_id.is_some() && active_vid_id != dovi_state.selected_vid
@@ -1106,10 +1073,6 @@ async fn run_ipc_loop<R, W>(
                         &cmd_tx_self,
                         &dovi_filter_active,
                     );
-                }
-
-                for dup_sid in remove_dup_dm_sids {
-                    let _ = send_json_cmd(&cmd_tx_self, 0, json!(["sub-remove", dup_sid]));
                 }
             }
             "shutdown" => {
@@ -1366,7 +1329,6 @@ mod tests {
             episode_index: 0,
             start_sec: 0.0,
             subtitle_paths: vec![],
-            danmaku_ass_path: None,
             headers: None,
             is_live: false,
         }

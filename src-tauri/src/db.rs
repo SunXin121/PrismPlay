@@ -4,7 +4,7 @@ use crate::models::{
     DatabaseInfo, DownloadTaskRecord, EpisodeFilterConfig, EpisodeFilterRule,
     EpisodeTitleCorrection, FavoriteItem, GlobalKvEntry, IptvSourceRecord, LiveSourceStub,
     MetadataCorrection, NetdiskSavedFileRecord, NotificationRecord, OfflineEpisodeEntry, PlayRecord,
-    SavedQuarkFileRecord, SkipConfig, SourceScriptRecord, VideoSourceConfig, WebLiveSourceRecord,
+    SkipConfig, SourceScriptRecord, VideoSourceConfig, WebLiveSourceRecord,
 };
 use chrono::Utc;
 use parking_lot::ReentrantMutex;
@@ -15,7 +15,7 @@ use std::time::Duration;
 use tracing::{info, warn};
 
 /// Latest SQLite `PRAGMA user_version` understood by this binary.
-pub const CURRENT_SCHEMA_VERSION: i32 = 8;
+pub const CURRENT_SCHEMA_VERSION: i32 = 9;
 
 pub const KV_CONFIG_FILE: &str = "sources:config_file";
 pub const KV_LIVE_CONFIG: &str = "sources:live_config";
@@ -69,6 +69,11 @@ const MIGRATIONS: &[Migration] = &[
         version: 8,
         name: "phase7_notifications_center",
         apply: migrate_v8_phase7_notifications,
+    },
+    Migration {
+        version: 9,
+        name: "consolidate_netdisk_ledger_and_drop_unused_tables",
+        apply: migrate_v9_consolidate_netdisk_ledger,
     },
 ];
 
@@ -235,18 +240,20 @@ impl Database {
 
     // ─── Settings ────────────────────────────────────────────────────────────
 
-    // ─── Phase 4: Generic Netdisk Temp Ledger & Anime Subscriptions ─────────
+    // ─── Unified Multi-Netdisk Temp Transfer Ledger ──────────────────────────
 
     pub fn upsert_netdisk_saved_file(&self, rec: &NetdiskSavedFileRecord) -> AppResult<()> {
         let conn = self.conn.lock();
         conn.execute(
             r#"
             INSERT INTO netdisk_saved_files (
-                provider, saved_fid, share_id, orig_fid, file_name, size, folder_fid, last_accessed_at, created_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                provider, saved_fid, share_id, orig_fid, file_name, size, folder_fid, folder_path, last_accessed_at, created_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
             ON CONFLICT(provider, saved_fid) DO UPDATE SET
-                file_name = excluded.file_name,
-                size = excluded.size,
+                file_name = CASE WHEN excluded.file_name != '' THEN excluded.file_name ELSE netdisk_saved_files.file_name END,
+                size = CASE WHEN excluded.size > 0 THEN excluded.size ELSE netdisk_saved_files.size END,
+                folder_fid = CASE WHEN excluded.folder_fid != '' THEN excluded.folder_fid ELSE netdisk_saved_files.folder_fid END,
+                folder_path = CASE WHEN excluded.folder_path != '' THEN excluded.folder_path ELSE netdisk_saved_files.folder_path END,
                 last_accessed_at = excluded.last_accessed_at
             "#,
             params![
@@ -257,6 +264,7 @@ impl Database {
                 rec.file_name,
                 rec.size as i64,
                 rec.folder_fid,
+                rec.folder_path,
                 rec.last_accessed_at,
                 rec.created_at,
             ],
@@ -273,22 +281,10 @@ impl Database {
         let conn = self.conn.lock();
         let row = conn
             .query_row(
-                "SELECT provider, saved_fid, share_id, orig_fid, file_name, size, folder_fid, last_accessed_at, created_at
+                "SELECT provider, saved_fid, share_id, orig_fid, file_name, size, folder_fid, folder_path, last_accessed_at, created_at
                  FROM netdisk_saved_files WHERE provider = ?1 AND share_id = ?2 AND orig_fid = ?3 LIMIT 1",
                 params![provider, share_id, orig_fid],
-                |r| {
-                    Ok(NetdiskSavedFileRecord {
-                        provider: r.get(0)?,
-                        saved_fid: r.get(1)?,
-                        share_id: r.get(2)?,
-                        orig_fid: r.get(3)?,
-                        file_name: r.get(4)?,
-                        size: r.get::<_, i64>(5)?.max(0) as u64,
-                        folder_fid: r.get(6)?,
-                        last_accessed_at: r.get(7)?,
-                        created_at: r.get(8)?,
-                    })
-                },
+                map_netdisk_saved_file_row,
             )
             .optional()?;
         Ok(row)
@@ -311,43 +307,19 @@ impl Database {
         let mut out = Vec::new();
         if let Some(p) = provider {
             let mut stmt = conn.prepare(
-                "SELECT provider, saved_fid, share_id, orig_fid, file_name, size, folder_fid, last_accessed_at, created_at
+                "SELECT provider, saved_fid, share_id, orig_fid, file_name, size, folder_fid, folder_path, last_accessed_at, created_at
                  FROM netdisk_saved_files WHERE provider = ?1 ORDER BY last_accessed_at ASC",
             )?;
-            let rows = stmt.query_map(params![p], |r| {
-                Ok(NetdiskSavedFileRecord {
-                    provider: r.get(0)?,
-                    saved_fid: r.get(1)?,
-                    share_id: r.get(2)?,
-                    orig_fid: r.get(3)?,
-                    file_name: r.get(4)?,
-                    size: r.get::<_, i64>(5)?.max(0) as u64,
-                    folder_fid: r.get(6)?,
-                    last_accessed_at: r.get(7)?,
-                    created_at: r.get(8)?,
-                })
-            })?;
+            let rows = stmt.query_map(params![p], map_netdisk_saved_file_row)?;
             for r in rows {
                 out.push(r?);
             }
         } else {
             let mut stmt = conn.prepare(
-                "SELECT provider, saved_fid, share_id, orig_fid, file_name, size, folder_fid, last_accessed_at, created_at
+                "SELECT provider, saved_fid, share_id, orig_fid, file_name, size, folder_fid, folder_path, last_accessed_at, created_at
                  FROM netdisk_saved_files ORDER BY last_accessed_at ASC",
             )?;
-            let rows = stmt.query_map([], |r| {
-                Ok(NetdiskSavedFileRecord {
-                    provider: r.get(0)?,
-                    saved_fid: r.get(1)?,
-                    share_id: r.get(2)?,
-                    orig_fid: r.get(3)?,
-                    file_name: r.get(4)?,
-                    size: r.get::<_, i64>(5)?.max(0) as u64,
-                    folder_fid: r.get(6)?,
-                    last_accessed_at: r.get(7)?,
-                    created_at: r.get(8)?,
-                })
-            })?;
+            let rows = stmt.query_map([], map_netdisk_saved_file_row)?;
             for r in rows {
                 out.push(r?);
             }
@@ -362,6 +334,19 @@ impl Database {
             params![provider, saved_fid],
         )?;
         Ok(())
+    }
+
+    pub fn delete_netdisk_saved_files(&self, provider: &str, fids: &[String]) -> AppResult<()> {
+        self.in_savepoint("delete_netdisk_saved_files", || {
+            let conn = self.conn.lock();
+            let mut stmt = conn.prepare(
+                "DELETE FROM netdisk_saved_files WHERE provider = ?1 AND saved_fid = ?2",
+            )?;
+            for fid in fids {
+                stmt.execute(params![provider, fid])?;
+            }
+            Ok(())
+        })
     }
 
     // ─── Phase 5: IPTV Sources, Channels Cache, EPG Cache & Web Live ────────
@@ -900,10 +885,7 @@ impl Database {
             "danmaku_filters",
             "danmaku_memory",
             "danmaku_cache",
-            "saved_quark_files",
             "netdisk_saved_files",
-            "anime_downloaded_episodes",
-            "anime_subscriptions",
             "iptv_channels_cache",
             "iptv_sources",
             "epg_cache",
@@ -2089,83 +2071,6 @@ impl Database {
         Ok(())
     }
 
-    // ─── Saved Quark Temp Files (LRU tracking) ──────────────────────────────
-
-    pub fn upsert_saved_quark_file(&self, rec: &SavedQuarkFileRecord) -> AppResult<()> {
-        let conn = self.conn.lock();
-        conn.execute(
-            r#"
-            INSERT INTO saved_quark_files (
-                saved_fid, share_id, share_file_fid, folder_fid, folder_path, file_name,
-                file_size, created_at, last_played_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-            ON CONFLICT(saved_fid) DO UPDATE SET
-                last_played_at = excluded.last_played_at,
-                file_size = CASE WHEN excluded.file_size > 0 THEN excluded.file_size ELSE saved_quark_files.file_size END
-            "#,
-            params![
-                rec.saved_fid,
-                rec.share_id,
-                rec.share_file_fid,
-                rec.folder_fid,
-                rec.folder_path,
-                rec.file_name,
-                rec.file_size as i64,
-                rec.created_at,
-                rec.last_played_at,
-            ],
-        )?;
-        Ok(())
-    }
-
-    pub fn touch_saved_quark_file(&self, saved_fid: &str) -> AppResult<()> {
-        let now = Utc::now().timestamp();
-        let conn = self.conn.lock();
-        conn.execute(
-            "UPDATE saved_quark_files SET last_played_at = ?1 WHERE saved_fid = ?2",
-            params![now, saved_fid],
-        )?;
-        Ok(())
-    }
-
-    pub fn list_saved_quark_files(&self) -> AppResult<Vec<SavedQuarkFileRecord>> {
-        let conn = self.conn.lock();
-        let mut stmt = conn.prepare(
-            "SELECT saved_fid, share_id, share_file_fid, folder_fid, folder_path, file_name,
-                    file_size, created_at, last_played_at
-             FROM saved_quark_files ORDER BY last_played_at DESC",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok(SavedQuarkFileRecord {
-                saved_fid: r.get(0)?,
-                share_id: r.get(1)?,
-                share_file_fid: r.get(2)?,
-                folder_fid: r.get(3)?,
-                folder_path: r.get(4)?,
-                file_name: r.get(5)?,
-                file_size: r.get::<_, i64>(6)?.max(0) as u64,
-                created_at: r.get(7)?,
-                last_played_at: r.get(8)?,
-            })
-        })?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(row?);
-        }
-        Ok(out)
-    }
-
-    pub fn delete_saved_quark_files(&self, fids: &[String]) -> AppResult<()> {
-        self.in_savepoint("delete_saved_quark_files", || {
-            let conn = self.conn.lock();
-            let mut stmt = conn.prepare("DELETE FROM saved_quark_files WHERE saved_fid = ?1")?;
-            for fid in fids {
-                stmt.execute(params![fid])?;
-            }
-            Ok(())
-        })
-    }
-
     // ─── Danmaku Cache, Memory & Filters ─────────────────────────────────────
 
     pub fn get_danmaku_cache(&self, episode_id: i64) -> AppResult<Option<Vec<DanmakuComment>>> {
@@ -2844,6 +2749,74 @@ fn migrate_v8_phase7_notifications(conn: &Connection) -> AppResult<()> {
     Ok(())
 }
 
+/// v9: Consolidate `saved_quark_files` into `netdisk_saved_files` (`provider = 'quark'`)
+/// with `folder_path` preservation, and drop legacy unused tables (`saved_quark_files`,
+/// `anime_subscriptions`, `anime_downloaded_episodes`).
+fn migrate_v9_consolidate_netdisk_ledger(conn: &Connection) -> AppResult<()> {
+    add_column_if_missing(
+        conn,
+        "netdisk_saved_files",
+        "folder_path",
+        "TEXT NOT NULL DEFAULT ''",
+    )?;
+
+    let has_legacy_quark: bool = conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'saved_quark_files' LIMIT 1",
+            [],
+            |_| Ok(true),
+        )
+        .optional()?
+        .unwrap_or(false);
+
+    if has_legacy_quark {
+        conn.execute_batch(
+            r#"
+            INSERT INTO netdisk_saved_files (
+                provider, saved_fid, share_id, orig_fid, file_name, size,
+                folder_fid, folder_path, last_accessed_at, created_at
+            )
+            SELECT
+                'quark', saved_fid, share_id, share_file_fid, file_name, file_size,
+                folder_fid, folder_path, last_played_at, created_at
+            FROM saved_quark_files
+            WHERE true
+            ON CONFLICT(provider, saved_fid) DO UPDATE SET
+                file_name = CASE WHEN excluded.file_name != '' THEN excluded.file_name ELSE netdisk_saved_files.file_name END,
+                size = CASE WHEN excluded.size > 0 THEN excluded.size ELSE netdisk_saved_files.size END,
+                folder_fid = CASE WHEN excluded.folder_fid != '' THEN excluded.folder_fid ELSE netdisk_saved_files.folder_fid END,
+                folder_path = CASE WHEN excluded.folder_path != '' THEN excluded.folder_path ELSE netdisk_saved_files.folder_path END,
+                last_accessed_at = MAX(netdisk_saved_files.last_accessed_at, excluded.last_accessed_at);
+            "#,
+        )?;
+    }
+
+    conn.execute_batch(
+        r#"
+        DROP INDEX IF EXISTS idx_saved_quark_lru;
+        DROP TABLE IF EXISTS saved_quark_files;
+        DROP TABLE IF EXISTS anime_downloaded_episodes;
+        DROP TABLE IF EXISTS anime_subscriptions;
+        "#,
+    )?;
+    Ok(())
+}
+
+fn map_netdisk_saved_file_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<NetdiskSavedFileRecord> {
+    Ok(NetdiskSavedFileRecord {
+        provider: r.get(0)?,
+        saved_fid: r.get(1)?,
+        share_id: r.get(2)?,
+        orig_fid: r.get(3)?,
+        file_name: r.get(4)?,
+        size: r.get::<_, i64>(5)?.max(0) as u64,
+        folder_fid: r.get(6)?,
+        folder_path: r.get(7)?,
+        last_accessed_at: r.get(8)?,
+        created_at: r.get(9)?,
+    })
+}
+
 fn map_download_task_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<DownloadTaskRecord> {
     Ok(DownloadTaskRecord {
         id: r.get(0)?,
@@ -3282,7 +3255,31 @@ mod tests {
         assert_eq!(t_fav.source_name, "TMDB");
 
         assert_eq!(db.list_search_history().unwrap(), vec!["沙丘"]);
-        assert_eq!(db.list_saved_quark_files().unwrap().len(), 1);
+        let quark_saved = db.list_netdisk_saved_files(Some("quark")).unwrap();
+        assert_eq!(quark_saved.len(), 1);
+        assert_eq!(quark_saved[0].saved_fid, "fid_1");
+        assert_eq!(quark_saved[0].orig_fid, "sfid_1");
+        assert_eq!(quark_saved[0].folder_path, "/MoonTV_Temp");
+        assert_eq!(quark_saved[0].size, 4096);
+        assert_eq!(quark_saved[0].last_accessed_at, 200);
+        {
+            let conn = db.conn.lock();
+            for dropped in [
+                "saved_quark_files",
+                "anime_subscriptions",
+                "anime_downloaded_episodes",
+            ] {
+                let exists: Option<i64> = conn
+                    .query_row(
+                        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                        params![dropped],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .unwrap();
+                assert!(exists.is_none(), "table {dropped} should be dropped in v9");
+            }
+        }
         assert_eq!(db.get_danmaku_memory("q_sess_1").unwrap().unwrap().anime_id, 99);
         assert_eq!(db.list_danmaku_filters().unwrap().len(), 1);
 

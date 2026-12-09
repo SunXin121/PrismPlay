@@ -96,7 +96,7 @@ function buildShortcutItems(params: {
     { keys: '长按画面', desc: `临时 ${boost}x 倍速快进` },
     { keys: '↑ / ↓', desc: '音量 +5% / -5%' },
     { keys: 'M', desc: '静音切换' },
-    { keys: 'D', desc: '显示 / 隐藏 ASS 弹幕' },
+    { keys: 'D', desc: '显示 / 隐藏弹幕' },
     { keys: 'F / 双击画面', desc: '进入 / 退出系统全屏' },
     { keys: 'W', desc: '进入 / 退出网页全屏' },
     { keys: 'P / [', desc: '播放上一集' },
@@ -979,7 +979,6 @@ export const PlayPage: React.FC<PlayPageProps> = ({
             sessionId: sess.id,
             episodeIndex: epIdx,
             startSec: opts?.startSec ?? 0,
-            danmakuAssPath: cachedDm?.assPath ?? null,
             proxyMode: 'none',
             sourceKey: sess.sourceKey,
             isLive: false,
@@ -998,7 +997,6 @@ export const PlayPage: React.FC<PlayPageProps> = ({
             episodeIndex: epIdx,
             quality: opts?.quality,
             startSec: opts?.startSec ?? 0,
-            danmakuAssPath: cachedDm?.assPath,
             autoLoadSubtitles: true,
             displayTitle,
           });
@@ -1021,7 +1019,6 @@ export const PlayPage: React.FC<PlayPageProps> = ({
             episodeIndex: epIdx,
             quality: opts?.quality,
             startSec: opts?.startSec ?? 0,
-            danmakuAssPath: cachedDm?.assPath ?? null,
             displayTitle,
           });
           setStreamUrl(res.streamUrl);
@@ -1075,7 +1072,6 @@ export const PlayPage: React.FC<PlayPageProps> = ({
             headers: resolvedTarget.headers,
             startSec: resolvedTarget.isLive ? 0 : opts?.startSec ?? 0,
             subtitles: matchedSubs,
-            danmakuAssPath: cachedDm?.assPath ?? null,
             proxyMode: resolvedTarget.proxyMode,
             sourceKey: line?.sourceKey || sess.sourceKey,
             isLive: resolvedTarget.isLive,
@@ -1477,11 +1473,8 @@ export const PlayPage: React.FC<PlayPageProps> = ({
     [mpvState.tracks]
   );
   const subtitleTracks = useMemo(
-    () =>
-      mpvState.tracks.filter(
-        (t) => t.trackType === 'sub' && t.id !== mpvState.danmakuSid
-      ),
-    [mpvState.tracks, mpvState.danmakuSid]
+    () => mpvState.tracks.filter((t) => t.trackType === 'sub'),
+    [mpvState.tracks]
   );
 
   const cacheHitRate = useMemo(() => {
@@ -1492,7 +1485,7 @@ export const PlayPage: React.FC<PlayPageProps> = ({
 
   const handleToggleDanmaku = useCallback(() => {
     if (!session) return;
-    const hasDm = Boolean(danmakuInfo) || mpvState.danmakuSid != null;
+    const hasDm = Boolean(danmakuInfo);
     if (danmakuStatus === 'matching') {
       setIsEpisodeSelectorCollapsed(false);
       setRightTab('danmaku');
@@ -1511,7 +1504,6 @@ export const PlayPage: React.FC<PlayPageProps> = ({
     danmakuInfo,
     danmakuStatus,
     episodeIndex,
-    mpvState.danmakuSid,
     mpvState.danmakuVisible,
     session,
     showToast,

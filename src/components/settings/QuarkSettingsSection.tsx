@@ -7,7 +7,7 @@ import { useBatchSelection } from '@/hooks/useBatchSelection';
 import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
 import { formatBytes, formatRelativeTime } from '@/lib/format';
 import { useApp } from '@/store/appStore';
-import type { SavedQuarkFileRecord } from '@/types';
+import type { NetdiskSavedFileRecord } from '@/types';
 import {
   SETTINGS_CARD_CLS,
   SETTINGS_INPUT_CLS,
@@ -23,7 +23,7 @@ export const QuarkSettingsSection: React.FC<SettingsSectionProps> = ({
   setTesting,
 }) => {
   const { showToast } = useApp();
-  const [savedFiles, setSavedFiles] = useState<SavedQuarkFileRecord[]>([]);
+  const [savedFiles, setSavedFiles] = useState<NetdiskSavedFileRecord[]>([]);
   const [loadingFiles, setLoadingFiles] = useState(false);
   const [deletingFids, setDeletingFids] = useState(false);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
@@ -35,7 +35,8 @@ export const QuarkSettingsSection: React.FC<SettingsSectionProps> = ({
     if (!isTauriRuntime()) return;
     setLoadingFiles(true);
     try {
-      setSavedFiles(await api.quarkListSavedFiles());
+      const list = await api.netdiskListSavedFiles('quark');
+      setSavedFiles([...list].sort((a, b) => b.lastAccessedAt - a.lastAccessedAt));
     } catch {
       // ignore
     } finally {
@@ -47,7 +48,7 @@ export const QuarkSettingsSection: React.FC<SettingsSectionProps> = ({
     void loadSavedFiles();
   }, [loadSavedFiles]);
 
-  const totalSavedBytes = savedFiles.reduce((acc, f) => acc + f.fileSize, 0);
+  const totalSavedBytes = savedFiles.reduce((acc, f) => acc + f.size, 0);
 
   const savedFileIds = useMemo(() => savedFiles.map((f) => f.savedFid), [savedFiles]);
   const batch = useBatchSelection(savedFileIds);
@@ -68,7 +69,7 @@ export const QuarkSettingsSection: React.FC<SettingsSectionProps> = ({
     [savedFiles, selectedFids]
   );
   const selectedBytes = useMemo(
-    () => selectedFiles.reduce((acc, f) => acc + f.fileSize, 0),
+    () => selectedFiles.reduce((acc, f) => acc + f.size, 0),
     [selectedFiles]
   );
 
@@ -304,7 +305,7 @@ export const QuarkSettingsSection: React.FC<SettingsSectionProps> = ({
             onClick={async () => {
               setDeletingFids(true);
               try {
-                const n = await api.quarkRunLruCleanup();
+                const n = await api.netdiskRunLruCleanup('quark');
                 await loadSavedFiles();
                 showToast(
                   n > 0 ? `LRU 已从夸克删除 ${n} 个旧文件` : '未超过阈值，无需清理',
@@ -395,8 +396,8 @@ export const QuarkSettingsSection: React.FC<SettingsSectionProps> = ({
                   <div className="min-w-0 flex-1">
                     <div className="font-medium truncate">{f.fileName}</div>
                     <div className="text-[10px] text-gray-400 truncate">
-                      {f.folderPath} · {formatBytes(f.fileSize)} · 最近播放{' '}
-                      {formatRelativeTime(f.lastPlayedAt)}
+                      {f.folderPath || draft.quark.savePath || '/PrismPlay_Temp'} ·{' '}
+                      {formatBytes(f.size)} · 最近播放 {formatRelativeTime(f.lastAccessedAt)}
                     </div>
                   </div>
                   <button
@@ -406,7 +407,7 @@ export const QuarkSettingsSection: React.FC<SettingsSectionProps> = ({
                       e.stopPropagation();
                       setDeletingFids(true);
                       try {
-                        await api.quarkDeleteSavedFiles([f.savedFid]);
+                        await api.netdiskDeleteSavedFiles('quark', [f.savedFid]);
                         await loadSavedFiles();
                         showToast(`已删除 ${f.fileName}`, 'info');
                       } catch (err) {
@@ -445,7 +446,7 @@ export const QuarkSettingsSection: React.FC<SettingsSectionProps> = ({
           setDeletingFids(true);
           try {
             const fids = savedFiles.map((f) => f.savedFid);
-            const n = await api.quarkDeleteSavedFiles(fids);
+            const n = await api.netdiskDeleteSavedFiles('quark', fids);
             await loadSavedFiles();
             exitBatchMode();
             setConfirmClearAll(false);
@@ -474,7 +475,7 @@ export const QuarkSettingsSection: React.FC<SettingsSectionProps> = ({
           }
           setDeletingFids(true);
           try {
-            const n = await api.quarkDeleteSavedFiles(ids);
+            const n = await api.netdiskDeleteSavedFiles('quark', ids);
             await loadSavedFiles();
             clearFidSelection();
             setConfirmDeleteSelected(false);

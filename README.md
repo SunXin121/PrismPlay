@@ -59,9 +59,9 @@
 - **QuickJS 沙箱脚本引擎**：基于 `rquickjs` 内置 JS 源站脚本运行环境（`64 MiB` 内存上限与超时保护），支持应用内调试、日志查看及批量导入 / 导出。
 - **TVBox 桥接 & 热门短剧**：支持接入 TVBox 桥接配置与仓库，并自动发现资源站内的短剧分类提供专属浏览与播放界面。
 
-### 双引擎弹幕系统
+### 高刷新率弹幕系统
 - 兼容 **DanDanPlay v2** 协议（内置源 + 自建 `danmu_api`），支持自动匹配、剧目记忆、手动纠偏、本地 SQLite 缓存、关键词与正则屏蔽以及进度条弹幕热力图。
-- 同时支持高刷新率 **Canvas 弹幕叠加层** 与 Rust 实时编译的**防碰撞 ASS 矢量弹幕字幕**热重载（`sub-reload`），可与主 / 次外挂字幕共存。
+- 基于显示器原生刷新率（60 / 120 / 144 Hz）的 **Canvas 弹幕叠加层** 零拖影渲染，支持播放中实时调节字号、速度、区域、不透明度与时间偏移，并与内封 / 外挂对白字幕无冲突共存。
 
 ### 直播、影视发现与离线下载
 - **电视直播（IPTV）**：支持 M3U / TXT 订阅解析、同名频道多线路聚合与测速、XMLTV（含 `.gz` 压缩）EPG 节目单。
@@ -128,7 +128,7 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 │  ┌─────────────────────────────────▼──────────────────────────────┐  │
 │  │  NetDisk (7 providers) · PanSou & Pancheck · CMS & Ad Filter   │  │
 │  │  QuickJS Script Engine · TVBox Bridge · IPTV / EPG · Web Live  │  │
-│  │  Danmaku ASS Engine · TMDB / Douban / Bangumi · Downloader     │  │
+│  │  Danmaku Engine · Anime4K GLSL · TMDB / Douban / Bangumi        │  │
 │  └────────────────────────────────────────────────────────────────┘  │
 └──────────────────────────────────────────────────────────────────────┘
 ```

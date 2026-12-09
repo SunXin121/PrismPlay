@@ -478,7 +478,7 @@ export const DanmakuPanel: React.FC<DanmakuPanelProps> = ({
     }
   };
 
-  const hasDanmaku = Boolean(loadedInfo) || mpvState.danmakuSid != null;
+  const hasDanmaku = Boolean(loadedInfo);
   const isBusyMatching = matching || autoStatus === 'matching';
 
   const toggleVisible = async () => {

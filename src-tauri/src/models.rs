@@ -605,7 +605,6 @@ pub struct MpvPlayMediaRequest {
     pub headers: Option<MediaHttpHeaders>,
     pub start_sec: Option<f64>,
     pub subtitles: Vec<String>,
-    pub danmaku_ass_path: Option<String>,
     /// "none" | "auto" | "stream" | "vod_m3u8" | "live_m3u8"
     pub proxy_mode: Option<String>,
     pub source_key: Option<String>,
@@ -634,20 +633,6 @@ pub struct QuarkTransferResult {
     pub file_count: usize,
     pub target_path: String,
     pub skipped: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SavedQuarkFileRecord {
-    pub saved_fid: String,
-    pub share_id: String,
-    pub share_file_fid: String,
-    pub folder_fid: String,
-    pub folder_path: String,
-    pub file_name: String,
-    pub file_size: u64,
-    pub created_at: i64,
-    pub last_played_at: i64,
 }
 
 // ─── Proxy Stats ─────────────────────────────────────────────────────────────
@@ -764,7 +749,6 @@ pub struct DanmakuLoadedInfo {
     pub total_count: usize,
     pub filtered_count: usize,
     pub rendered_count: usize,
-    pub ass_path: String,
     pub from_cache: bool,
     #[serde(default)]
     pub heatmap: Option<DanmakuHeatmapData>,
@@ -1191,7 +1175,6 @@ pub struct MpvState {
     pub session_id: Option<String>,
     pub episode_index: Option<usize>,
     pub media_title: String,
-    pub danmaku_sid: Option<i64>,
     pub danmaku_visible: bool,
     pub tracks: Vec<MpvTrack>,
     pub video_params: MpvVideoParams,
@@ -2518,6 +2501,8 @@ pub struct NetdiskSavedFileRecord {
     pub file_name: String,
     pub size: u64,
     pub folder_fid: String,
+    #[serde(default)]
+    pub folder_path: String,
     pub last_accessed_at: i64,
     pub created_at: i64,
 }

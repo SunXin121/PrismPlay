@@ -23,6 +23,7 @@ import {
   SkipBack,
   SkipForward,
   SlidersHorizontal,
+  Sparkles,
   Subtitles,
   Volume1,
   Volume2,
@@ -52,16 +53,84 @@ import type {
   ProxyStats,
   QuarkPlayUrlItem,
   QuarkSubtitleFile,
+  ShaderPresetInfo,
   SkipConfig,
 } from '@/types';
 
 const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3];
+const SHADER_SCALE_OPTIONS = [1.5, 2, 3, 4] as const;
+const FALLBACK_SHADER_PRESETS: ShaderPresetInfo[] = [
+  {
+    id: 'off',
+    name: '关闭超分',
+    shortName: '关闭',
+    description: '使用 mpv 默认缩放器，零额外 GPU 开销',
+    category: 'none',
+    recommendedFor: '原生 4K / 低功耗设备',
+  },
+  {
+    id: 'mode_a',
+    name: 'Anime4K Mode A',
+    shortName: 'Mode A',
+    description: '重建+去模糊+超分，强力修复低清/糊片与压缩伪影',
+    category: 'fast',
+    recommendedFor: '480p/720p 动漫、老番',
+  },
+  {
+    id: 'mode_b',
+    name: 'Anime4K Mode B',
+    shortName: 'Mode B',
+    description: '柔和降噪+轻微锐化+超分，保留更多原生线条与质感',
+    category: 'fast',
+    recommendedFor: '720p/1080p 现代新番',
+  },
+  {
+    id: 'mode_c',
+    name: 'Anime4K Mode C',
+    shortName: 'Mode C',
+    description: '高光钳制+纯边缘自适应超分，最小化画面改动',
+    category: 'fast',
+    recommendedFor: '高质量 1080p 蓝光 / 实拍',
+  },
+  {
+    id: 'mode_aa',
+    name: 'Anime4K Mode A+A',
+    shortName: 'Mode A+A',
+    description: '双重重建+线条加深+去光晕+超分，极致线条锐利度',
+    category: 'hq',
+    recommendedFor: '独显 · 糊片/老番极致修复',
+  },
+  {
+    id: 'mode_bb',
+    name: 'Anime4K Mode B+B',
+    shortName: 'Mode B+B',
+    description: '双重柔和降噪+线条优化+去光晕+超分，兼顾锐度与观感',
+    category: 'hq',
+    recommendedFor: '独显 · 高码率新番推荐',
+  },
+  {
+    id: 'mode_ca',
+    name: 'Anime4K Mode C+A',
+    shortName: 'Mode C+A',
+    description: '先边缘超分再轻量重建与去光晕，细节通透自然',
+    category: 'hq',
+    recommendedFor: '独显 · 1080p→4K 综合优选',
+  },
+];
 const RECOMMENDED_SEEK_STEP = 5;
 const RECOMMENDED_QUICK_FORWARD = 30;
 const RECOMMENDED_LONG_PRESS_SPEED = 3;
 const MAX_THUMB_CACHE = 40;
 
-type ActivePopover = null | 'danmaku' | 'quality' | 'audio' | 'subtitle' | 'speed' | 'skip';
+type ActivePopover =
+  | null
+  | 'danmaku'
+  | 'quality'
+  | 'shader'
+  | 'audio'
+  | 'subtitle'
+  | 'speed'
+  | 'skip';
 
 const DM_FONT_PRESETS = [
   { label: '小', value: 28 },
@@ -230,6 +299,22 @@ export const EmbeddedPlayerOverlay: React.FC<EmbeddedPlayerOverlayProps> = ({
   const [dmToastText, setDmToastText] = useState<string | null>(null);
   const [longPressBoost, setLongPressBoost] = useState(false);
   const [pickingLocalSub, setPickingLocalSub] = useState(false);
+  const [shaderPresets, setShaderPresets] =
+    useState<ShaderPresetInfo[]>(FALLBACK_SHADER_PRESETS);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let cancelled = false;
+    api
+      .mpvListShaderPresets()
+      .then((list) => {
+        if (!cancelled && list.length > 0) setShaderPresets(list);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Live danmaku settings draft (updates embedded Canvas immediately at display refresh rate)
   const [dmDraft, setDmDraft] = useState<DanmakuSettings>(settings.danmaku);
@@ -726,7 +811,7 @@ export const EmbeddedPlayerOverlay: React.FC<EmbeddedPlayerOverlayProps> = ({
           e.preventDefault();
           bumpControls();
           onToggleDanmaku();
-          if (danmakuInfo || mpvState.danmakuSid != null) {
+          if (danmakuInfo) {
             showOsd(mpvState.danmakuVisible ? '弹幕: 关闭' : '弹幕: 开启');
           }
           break;
@@ -788,7 +873,6 @@ export const EmbeddedPlayerOverlay: React.FC<EmbeddedPlayerOverlayProps> = ({
     isFullscreen,
     isWebFullscreen,
     launching,
-    mpvState.danmakuSid,
     mpvState.danmakuVisible,
     mpvState.muted,
     mpvState.paused,
@@ -1079,7 +1163,7 @@ export const EmbeddedPlayerOverlay: React.FC<EmbeddedPlayerOverlayProps> = ({
     [isCurrentMpv]
   );
 
-  const hasDanmaku = Boolean(danmakuInfo) || mpvState.danmakuSid != null;
+  const hasDanmaku = Boolean(danmakuInfo);
   const danmakuOn = hasDanmaku && mpvState.danmakuVisible;
   const selectedAudioId = audioTracks.find((t) => t.selected)?.id;
   const selectedSubId = subtitleTracks.find((t) => t.selected)?.id ?? null;
@@ -1105,6 +1189,50 @@ export const EmbeddedPlayerOverlay: React.FC<EmbeddedPlayerOverlayProps> = ({
   const subDelay = mpvState.subDelay ?? 0;
   const subScale = mpvState.subScale ?? 1;
   const subPos = mpvState.subPos ?? 100;
+  const activeShaderPreset =
+    (isCurrentMpv ? mpvState.activeShaderPreset : settings.mpv.shaderPreset) || 'off';
+  const activeShaderScale =
+    (isCurrentMpv ? mpvState.activeShaderScale : settings.mpv.shaderScale) || 2;
+  const activeShaderMeta = useMemo(
+    () => shaderPresets.find((p) => p.id === activeShaderPreset) ?? shaderPresets[0],
+    [shaderPresets, activeShaderPreset]
+  );
+  const formatShaderScale = (scale: number) =>
+    Math.abs(scale - 1.5) < 0.05 ? '1.5x' : `${Math.round(scale)}x`;
+
+  const handleApplyShader = useCallback(
+    async (nextPreset: string, nextScale: number) => {
+      try {
+        let appliedPreset = nextPreset;
+        let appliedScale = nextScale;
+        if (isTauriRuntime()) {
+          const snap = await api.mpvSetShader(nextPreset, nextScale, true);
+          appliedPreset = snap.activeShaderPreset || nextPreset;
+          appliedScale = snap.activeShaderScale || nextScale;
+        }
+        void updateSettings(
+          {
+            ...settingsRef.current,
+            mpv: {
+              ...settingsRef.current.mpv,
+              shaderPreset: appliedPreset,
+              shaderScale: appliedScale,
+            },
+          },
+          true
+        ).catch(() => {});
+        const matched = shaderPresets.find((p) => p.id === appliedPreset);
+        showOsd(
+          appliedPreset === 'off'
+            ? '超分: 已关闭'
+            : `${matched?.name || appliedPreset} · ${formatShaderScale(appliedScale)}`
+        );
+      } catch (err) {
+        showToast(getErrorMessage(err, '切换超分着色器失败'), 'error');
+      }
+    },
+    [shaderPresets, showOsd, showToast, updateSettings]
+  );
   const effectiveHeatmap = heatmap ?? danmakuInfo?.heatmap ?? null;
 
   const shouldHideCursor = isEmbeddedLive && !controlsVisible && !isPaused && !launching && !errorMessage;
@@ -1269,6 +1397,12 @@ export const EmbeddedPlayerOverlay: React.FC<EmbeddedPlayerOverlayProps> = ({
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-500/25 text-sky-200 border border-sky-400/35">
                 <Cpu className="w-2.5 h-2.5" />
                 {mpvState.videoParams.hwdecCurrent}
+              </span>
+            )}
+            {isCurrentMpv && activeShaderPreset !== 'off' && activeShaderMeta && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-violet-500/30 text-violet-200 border border-violet-400/40 font-semibold font-sans">
+                <Sparkles className="w-2.5 h-2.5" />
+                {activeShaderMeta.shortName} · {formatShaderScale(activeShaderScale)}
               </span>
             )}
             {isCurrentMpv && mpvState.videoParams.fps ? (
@@ -1977,6 +2111,137 @@ export const EmbeddedPlayerOverlay: React.FC<EmbeddedPlayerOverlayProps> = ({
                 )}
               </div>
             )}
+
+            {/* Anime4K GLSL Super-Resolution Switcher */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setPopover(popover === 'shader' ? null : 'shader')}
+                className={`inline-flex items-center gap-1 h-8 px-2 rounded-lg text-xs font-medium transition-colors ${
+                  popover === 'shader'
+                    ? 'bg-white/20 text-brand-400'
+                    : activeShaderPreset !== 'off'
+                      ? 'text-violet-300 bg-violet-500/15 hover:bg-violet-500/25'
+                      : 'text-white/85 hover:bg-white/15'
+                }`}
+                title={
+                  activeShaderPreset !== 'off' && activeShaderMeta
+                    ? `Anime4K 实时超分: ${activeShaderMeta.name} (${formatShaderScale(activeShaderScale)})`
+                    : 'Anime4K 实时超分着色器'
+                }
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">
+                  {activeShaderPreset !== 'off' && activeShaderMeta
+                    ? activeShaderMeta.shortName
+                    : '超分'}
+                </span>
+              </button>
+              {popover === 'shader' && (
+                <div className="absolute bottom-10 right-0 w-76 sm:w-80 max-h-[72vh] overflow-y-auto p-3 rounded-xl bg-gray-950/95 backdrop-blur-md border border-white/15 shadow-2xl z-50 space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/10">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <Sparkles className="w-3.5 h-3.5 text-violet-300 flex-shrink-0" />
+                      <span className="font-semibold text-white">Anime4K 实时超分</span>
+                    </div>
+                    {activeShaderPreset !== 'off' ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleApplyShader('off', activeShaderScale)}
+                        className="px-2 py-0.5 rounded bg-violet-500/25 hover:bg-violet-500/35 text-[10px] font-semibold text-violet-200 border border-violet-400/40 transition-colors"
+                      >
+                        关闭超分
+                      </button>
+                    ) : (
+                      <span className="text-[10px] text-gray-400">已关闭</span>
+                    )}
+                  </div>
+
+                  {/* Target Upscale Multiplier */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-gray-300">超分目标倍率</span>
+                      <span className="font-mono text-violet-300">
+                        {formatShaderScale(activeShaderScale)}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-4 gap-1">
+                      {SHADER_SCALE_OPTIONS.map((sc) => {
+                        const selectedScale = Math.abs(activeShaderScale - sc) < 0.05;
+                        return (
+                          <button
+                            key={sc}
+                            type="button"
+                            onClick={() => void handleApplyShader(activeShaderPreset, sc)}
+                            className={`py-1 rounded-lg text-[11px] font-mono border transition-colors ${
+                              selectedScale
+                                ? 'bg-violet-500/25 border-violet-400/60 text-violet-200 font-semibold'
+                                : 'bg-white/5 border-white/10 text-gray-300 hover:bg-white/15'
+                            }`}
+                          >
+                            {formatShaderScale(sc)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Preset Cards */}
+                  <div className="space-y-1 pt-1 border-t border-white/10">
+                    {shaderPresets.map((preset) => {
+                      const active = preset.id === activeShaderPreset;
+                      const badge =
+                        preset.category === 'fast'
+                          ? { text: '均衡', cls: 'bg-emerald-500/20 text-emerald-300 border-emerald-400/30' }
+                          : preset.category === 'hq'
+                            ? { text: '独显高画质', cls: 'bg-amber-500/20 text-amber-300 border-amber-400/30' }
+                            : null;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => {
+                            setPopover(null);
+                            void handleApplyShader(preset.id, activeShaderScale);
+                          }}
+                          className={`w-full p-2 rounded-lg text-left border transition-colors ${
+                            active
+                              ? 'bg-violet-500/20 border-violet-400/50 text-white'
+                              : 'bg-white/[0.03] border-white/10 text-gray-200 hover:bg-white/10'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span
+                                className={`text-xs font-semibold truncate ${
+                                  active ? 'text-violet-200' : 'text-white'
+                                }`}
+                              >
+                                {preset.name}
+                              </span>
+                              {badge && (
+                                <span
+                                  className={`px-1.5 py-0.2 rounded text-[9px] font-medium border flex-shrink-0 ${badge.cls}`}
+                                >
+                                  {badge.text}
+                                </span>
+                              )}
+                            </div>
+                            {active && <Check className="w-3.5 h-3.5 text-violet-300 flex-shrink-0" />}
+                          </div>
+                          <div className="mt-0.5 text-[10px] text-gray-400 leading-snug">
+                            {preset.description}
+                          </div>
+                          <div className="mt-0.5 text-[10px] text-violet-300/80">
+                            适用：{preset.recommendedFor}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
 
             {/* Audio Track Selector */}
             {isCurrentMpv && audioTracks.length > 0 && (

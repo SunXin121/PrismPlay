@@ -10,30 +10,25 @@ use regex::Regex;
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tracing::{info, warn};
 
 const CACHE_TTL_SECS: i64 = 24 * 60 * 60;
-const PLAY_RES_X: f64 = 1920.0;
-const PLAY_RES_Y: f64 = 1080.0;
-const FIXED_DURATION_SEC: f64 = 4.2;
 
 pub struct DanmakuService {
     http: Client,
     db: Arc<Database>,
-    ass_dir: PathBuf,
 }
 
 impl DanmakuService {
-    pub fn new(db: Arc<Database>, ass_dir: PathBuf) -> AppResult<Self> {
+    pub fn new(db: Arc<Database>) -> AppResult<Self> {
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(12))
             .timeout(Duration::from_secs(60))
             .build()?;
-        Ok(Self { http, db, ass_dir })
+        Ok(Self { http, db })
     }
 
     pub fn resolve_base_url(cfg: &DanmakuSettings) -> String {
@@ -223,9 +218,8 @@ impl DanmakuService {
         Ok((anime_title, episodes))
     }
 
-    /// Fetch comments (with local SQLite 24h cache), filter, and compile to an ASS file for mpv.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn load_and_compile_ass(
+    /// Fetch comments (with local SQLite 24h cache), filter, and compute Canvas summary + density heatmap.
+    pub async fn load_episode_comments(
         &self,
         cfg: &DanmakuSettings,
         episode_id: i64,
@@ -256,10 +250,6 @@ impl DanmakuService {
         let (total, filtered, rendered) = summarize_comments_for_canvas(&comments, cfg, &rules);
         let heatmap = compute_heatmap_buckets(&comments, cfg.time_shift_sec, None, 120);
 
-        // Embedded libmpv renders danmaku via the high-refresh WebView Canvas overlay
-        // (`danmaku_get_comments`), so avoid writing unused `.ass` files to disk on every play.
-        let _ = &self.ass_dir;
-
         if rendered == 0 {
             warn!(
                 "[danmaku] ep={episode_id} ({anime_title} - {episode_title}) produced 0 rendered lines (total={total}, filtered={filtered}, from_cache={from_cache})"
@@ -278,7 +268,6 @@ impl DanmakuService {
             total_count: total,
             filtered_count: filtered,
             rendered_count: rendered,
-            ass_path: String::new(),
             from_cache,
             heatmap: Some(heatmap),
         })
@@ -387,7 +376,6 @@ impl DanmakuService {
             total_count: total,
             filtered_count: filtered,
             rendered_count: rendered,
-            ass_path: String::new(),
             from_cache: false,
             heatmap: Some(heatmap),
         })
@@ -531,59 +519,6 @@ fn parse_p_attr(comment: &DanmakuComment, shift_sec: f64) -> Option<ParsedCommen
     })
 }
 
-/// Convert RGB (0xRRGGBB) to ASS BGR color string (e.g. `00FF80`).
-pub fn rgb_to_ass_bgr(rgb: u32) -> String {
-    let r = (rgb >> 16) & 0xFF;
-    let g = (rgb >> 8) & 0xFF;
-    let b = rgb & 0xFF;
-    format!("{b:02X}{g:02X}{r:02X}")
-}
-
-fn format_ass_time(sec: f64) -> String {
-    let clamped = sec.max(0.0);
-    let total_cs = (clamped * 100.0).round() as u64;
-    let cs = total_cs % 100;
-    let total_s = total_cs / 100;
-    let s = total_s % 60;
-    let m = (total_s / 60) % 60;
-    let h = total_s / 3600;
-    format!("{h}:{m:02}:{s:02}.{cs:02}")
-}
-
-fn escape_ass_text(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '{' => out.push_str("\\{"),
-            '}' => out.push_str("\\}"),
-            '\r' | '\n' => out.push(' '),
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
-fn estimate_text_width(text: &str, font_size: f64) -> f64 {
-    let mut units = 0.0f64;
-    for ch in text.chars() {
-        if ch.is_ascii() {
-            units += if ch.is_ascii_uppercase() { 0.62 } else { 0.52 };
-        } else {
-            units += 1.02;
-        }
-    }
-    (units * font_size).max(font_size)
-}
-
-#[derive(Clone, Copy, Default)]
-struct ScrollTrack {
-    /// Time when the previous comment's right tail finishes entering the screen (x <= PLAY_RES_X).
-    tail_entered_at: f64,
-    /// Time when the previous comment completely exits the left edge (x + w <= 0).
-    exits_left_at: f64,
-}
-
 enum CompiledFilter {
     Substring(String),
     Regex(Regex),
@@ -721,196 +656,6 @@ pub fn build_render_items(
             s: pc.text,
         })
         .collect()
-}
-
-fn compute_scroll_region(
-    display_area: f64,
-    display_position: &str,
-    line_height: f64,
-) -> (f64, usize) {
-    let top_margin = 16.0;
-    let bottom_margin = 48.0;
-    let full_h = PLAY_RES_Y - top_margin - bottom_margin;
-    let usable_h = full_h * display_area.clamp(0.15, 1.0);
-    let rows = ((usable_h / line_height).floor() as usize).max(2);
-    let block_h = (rows as f64) * line_height;
-    let start_y = match display_position.trim().to_ascii_lowercase().as_str() {
-        "middle" | "center" => top_margin + ((full_h - block_h) / 2.0).max(0.0),
-        "bottom" => (PLAY_RES_Y - bottom_margin - block_h).max(top_margin),
-        _ => top_margin,
-    };
-    (start_y, rows)
-}
-
-/// Compiles DanDanPlay/Bilibili comments into a crisp vector ASS subtitle file for mpv `libass`.
-/// Returns `(ass_content, total_count, after_filter_count, rendered_count)`.
-pub fn compile_danmaku_to_ass(
-    comments: &[DanmakuComment],
-    cfg: &DanmakuSettings,
-    rules: &[DanmakuFilterRule],
-) -> (String, usize, usize, usize) {
-    let total = comments.len();
-    let (parsed, after_filter) = filter_and_sample_comments(
-        comments,
-        cfg.time_shift_sec,
-        cfg.traditional_to_simplified,
-        cfg.block_scroll,
-        cfg.block_top,
-        cfg.block_bottom,
-        cfg.block_color,
-        cfg.max_count,
-        rules,
-    );
-
-    let font_size = (cfg.font_size.clamp(18, 96)) as f64;
-    let line_height = (font_size * 1.24).round();
-    let opacity = cfg.opacity.clamp(0.05, 1.0);
-    // ASS alpha: 00 = opaque, FF = transparent
-    let alpha = ((1.0 - opacity) * 255.0).round() as u8;
-    let outline_alpha = ((1.0 - opacity * 0.9) * 255.0).round() as u8;
-    let shadow_alpha = ((1.0 - opacity * 0.55) * 255.0).round() as u8;
-    let bold_flag = if cfg.bold { -1 } else { 0 };
-    let outline = cfg.outline.clamp(0.0, 5.0);
-    let scroll_dur = cfg.duration_sec.clamp(4.0, 24.0);
-    let display_area = cfg.display_area.clamp(0.15, 1.0);
-    let font_name = if cfg.font_name.trim().is_empty() {
-        "Noto Sans CJK SC"
-    } else {
-        cfg.font_name.trim()
-    };
-
-    let shadow = if outline > 0.05 { 0.0 } else { 0.6 };
-    let top_margin = 16.0;
-    let bottom_margin = 48.0;
-    let (scroll_start_y, scroll_rows) =
-        compute_scroll_region(display_area, &cfg.display_position, line_height);
-    let fixed_rows = (((PLAY_RES_Y * 0.42) / line_height).floor() as usize).max(2);
-
-    let mut scroll_tracks = vec![ScrollTrack::default(); scroll_rows];
-    let mut top_tracks = vec![0.0f64; fixed_rows];
-    let mut bottom_tracks = vec![0.0f64; fixed_rows];
-
-    let mut out = String::with_capacity(parsed.len().saturating_mul(110) + 1024);
-    let _ = writeln!(out, "[Script Info]");
-    let _ = writeln!(out, "Title: PrismPlay Danmaku");
-    let _ = writeln!(out, "ScriptType: v4.00+");
-    let _ = writeln!(out, "Collisions: Normal");
-    let _ = writeln!(out, "PlayResX: {}", PLAY_RES_X as u32);
-    let _ = writeln!(out, "PlayResY: {}", PLAY_RES_Y as u32);
-    let _ = writeln!(out, "WrapStyle: 2");
-    let _ = writeln!(out, "ScaledBorderAndShadow: yes");
-    let _ = writeln!(out, "Timer: 100.0000");
-    let _ = writeln!(out);
-    let _ = writeln!(out, "[V4+ Styles]");
-    let _ = writeln!(
-        out,
-        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding"
-    );
-    let _ = writeln!(
-        out,
-        "Style: R2L,{font_name},{fs},&H{alpha:02X}FFFFFF,&H{alpha:02X}FFFFFF,&H{outline_alpha:02X}000000,&H{shadow_alpha:02X}000000,{bold_flag},0,0,0,100,100,0,0,1,{outline:.1},{shadow:.1},7,0,0,0,1",
-        fs = font_size as u32
-    );
-    let _ = writeln!(
-        out,
-        "Style: TOP,{font_name},{fs},&H{alpha:02X}FFFFFF,&H{alpha:02X}FFFFFF,&H{outline_alpha:02X}000000,&H{shadow_alpha:02X}000000,{bold_flag},0,0,0,100,100,0,0,1,{outline:.1},{shadow:.1},8,0,0,0,1",
-        fs = font_size as u32
-    );
-    let _ = writeln!(
-        out,
-        "Style: BTM,{font_name},{fs},&H{alpha:02X}FFFFFF,&H{alpha:02X}FFFFFF,&H{outline_alpha:02X}000000,&H{shadow_alpha:02X}000000,{bold_flag},0,0,0,100,100,0,0,1,{outline:.1},{shadow:.1},2,0,0,0,1",
-        fs = font_size as u32
-    );
-    let _ = writeln!(out);
-    let _ = writeln!(out, "[Events]");
-    let _ = writeln!(
-        out,
-        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
-    );
-
-    let mut rendered = 0usize;
-    let gap_px = font_size * 0.9;
-
-    for c in &parsed {
-        let escaped = escape_ass_text(&c.text);
-        if escaped.is_empty() {
-            continue;
-        }
-        let color_tag = if c.color_rgb != 0xFFFFFF {
-            format!("\\c&H{}&", rgb_to_ass_bgr(c.color_rgb))
-        } else {
-            String::new()
-        };
-
-        match c.mode {
-            5 => {
-                // Top fixed
-                if let Some(row) = top_tracks.iter().position(|&free_at| c.time >= free_at) {
-                    let end = c.time + FIXED_DURATION_SEC;
-                    top_tracks[row] = end;
-                    let y = (top_margin + (row as f64) * line_height).round() as i32;
-                    let _ = writeln!(
-                        out,
-                        "Dialogue: 2,{},{},TOP,,0,0,0,,{{\\pos({},{y}){color_tag}}}{escaped}",
-                        format_ass_time(c.time),
-                        format_ass_time(end),
-                        (PLAY_RES_X / 2.0) as i32,
-                    );
-                    rendered += 1;
-                }
-            }
-            4 => {
-                // Bottom fixed
-                if let Some(row) = bottom_tracks.iter().position(|&free_at| c.time >= free_at) {
-                    let end = c.time + FIXED_DURATION_SEC;
-                    bottom_tracks[row] = end;
-                    let y = (PLAY_RES_Y - bottom_margin - (row as f64) * line_height).round() as i32;
-                    let _ = writeln!(
-                        out,
-                        "Dialogue: 2,{},{},BTM,,0,0,0,,{{\\pos({},{y}){color_tag}}}{escaped}",
-                        format_ass_time(c.time),
-                        format_ass_time(end),
-                        (PLAY_RES_X / 2.0) as i32,
-                    );
-                    rendered += 1;
-                }
-            }
-            _ => {
-                // Right-to-left scrolling at uniform pixel velocity so adjacent comments glide smoothly together
-                let width = estimate_text_width(&c.text, font_size);
-                let total_dist = PLAY_RES_X + width;
-                let ref_span = PLAY_RES_X + font_size * 6.0;
-                let speed = ref_span / scroll_dur;
-                let item_dur = total_dist / speed;
-                let time_to_reach_left = PLAY_RES_X / speed;
-                let tail_enter_dur = (width + gap_px) / speed;
-
-                let chosen = scroll_tracks.iter().position(|tr| {
-                    c.time >= tr.tail_entered_at && (c.time + time_to_reach_left) >= tr.exits_left_at
-                });
-
-                if let Some(row) = chosen {
-                    let end = c.time + item_dur;
-                    scroll_tracks[row] = ScrollTrack {
-                        tail_entered_at: c.time + tail_enter_dur,
-                        exits_left_at: end,
-                    };
-                    let y = (scroll_start_y + (row as f64) * line_height).round() as i32;
-                    let x_start = PLAY_RES_X.round() as i32;
-                    let x_end = -(width.ceil() as i32);
-                    let _ = writeln!(
-                        out,
-                        "Dialogue: 1,{},{},R2L,,0,0,0,,{{\\move({x_start},{y},{x_end},{y}){color_tag}}}{escaped}",
-                        format_ass_time(c.time),
-                        format_ass_time(end),
-                    );
-                    rendered += 1;
-                }
-            }
-        }
-    }
-
-    (out, total, after_filter, rendered)
 }
 
 /// Compute normalized density buckets (`0.0..=1.0`) for SVG danmaku heatmap rendering (T3.7).
@@ -1189,56 +934,12 @@ mod tests {
     }
 
     #[test]
-    fn converts_rgb_to_ass_bgr() {
-        assert_eq!(rgb_to_ass_bgr(0xFF0000), "0000FF"); // red
-        assert_eq!(rgb_to_ass_bgr(0x10B981), "81B910"); // emerald
-    }
-
-    #[test]
-    fn compiles_ass_with_filtering_and_collision_avoidance() {
+    fn filters_summarizes_and_builds_canvas_render_items_with_heatmap() {
         let comments = vec![
-            DanmakuComment { p: "1.0,1,25,16711680,0,0,u,1".into(), m: "第一条{测试}".into(), cid: 1 },
+            DanmakuComment { p: "1.0,1,25,16711680,0,0,u,1".into(), m: "第一条彈幕".into(), cid: 1 },
             DanmakuComment { p: "1.1,1,25,16777215,0,0,u,2".into(), m: "第二条紧跟".into(), cid: 2 },
             DanmakuComment { p: "2.0,1,25,16777215,0,0,u,3".into(), m: "这是剧透内容".into(), cid: 3 },
-            DanmakuComment { p: "3.0,5,25,65280,0,0,u,4".into(), m: "高能预警".into(), cid: 4 },
-        ];
-        let rules = vec![DanmakuFilterRule {
-            id: 1,
-            pattern: "剧透".into(),
-            is_regex: false,
-            enabled: true,
-            note: "".into(),
-        }];
-        let cfg = DanmakuSettings::default();
-        let (ass, total, filtered, rendered) = compile_danmaku_to_ass(&comments, &cfg, &rules);
-        assert_eq!(total, 4);
-        assert_eq!(filtered, 3);
-        assert_eq!(rendered, 3);
-        assert!(ass.contains("WrapStyle: 2"));
-        assert!(ass.contains(r"第一条\{测试\}"));
-        assert!(ass.contains(r"\c&H0000FF&"));
-        assert!(!ass.contains("剧透"));
-        // Two simultaneous scroll comments should be placed on distinct Y tracks
-        let move_lines: Vec<&str> = ass.lines().filter(|l| l.contains("\\move(")).collect();
-        assert_eq!(move_lines.len(), 2);
-        assert_ne!(
-            move_lines[0].split(',').nth(10),
-            move_lines[1].split(',').nth(10)
-        );
-    }
-
-    #[test]
-    fn supports_display_position_and_render_items() {
-        let (top_y, rows) = compute_scroll_region(0.3, "top", 50.0);
-        let (mid_y, mid_rows) = compute_scroll_region(0.3, "middle", 50.0);
-        let (btm_y, btm_rows) = compute_scroll_region(0.3, "bottom", 50.0);
-        assert_eq!(rows, mid_rows);
-        assert_eq!(rows, btm_rows);
-        assert!(top_y < mid_y && mid_y < btm_y);
-
-        let comments = vec![
-            DanmakuComment { p: "5.0,1,25,16777215,0,0,u,1".into(), m: "劇透彈幕".into(), cid: 1 },
-            DanmakuComment { p: "1.5,5,25,65280,0,0,u,2".into(), m: "畫面好美".into(), cid: 2 },
+            DanmakuComment { p: "3.0,5,25,65280,0,0,u,4".into(), m: "高能預警".into(), cid: 4 },
         ];
         let rules = vec![DanmakuFilterRule {
             id: 1,
@@ -1247,10 +948,25 @@ mod tests {
             enabled: true,
             note: String::new(),
         }];
+        let cfg = DanmakuSettings {
+            traditional_to_simplified: true,
+            ..DanmakuSettings::default()
+        };
+        let (total, filtered, rendered) = summarize_comments_for_canvas(&comments, &cfg, &rules);
+        assert_eq!(total, 4);
+        assert_eq!(filtered, 3);
+        assert_eq!(rendered, 3);
+
         let items = build_render_items(&comments, &rules, true, 100);
-        assert_eq!(items.len(), 1);
-        assert_eq!(items[0].s, "画面好美");
-        assert_eq!(items[0].m, 5);
-        assert_eq!(items[0].c, 65280);
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].s, "第一条弹幕");
+        assert_eq!(items[0].c, 0xFF0000);
+        assert_eq!(items[2].s, "高能预警");
+        assert_eq!(items[2].m, 5);
+        assert_eq!(items[2].c, 0x00FF00);
+
+        let heatmap = compute_heatmap_buckets(&comments, 0.0, Some(60.0), 24);
+        assert_eq!(heatmap.buckets.len(), 24);
+        assert!(heatmap.max_count >= 2);
     }
 }

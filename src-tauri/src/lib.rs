@@ -224,11 +224,10 @@ pub fn run() {
                 .unwrap_or_else(|_| data_dir.join("cache"));
 
             std::fs::create_dir_all(&data_dir)?;
-            let ass_dir = cache_dir.join("danmaku_ass");
+            let _ = std::fs::remove_dir_all(cache_dir.join("danmaku_ass"));
             let subtitle_cache_dir = cache_dir.join("subtitles");
             let thumb_cache_dir = cache_dir.join("thumbnails");
             let image_cache_dir = cache_dir.join("images");
-            std::fs::create_dir_all(&ass_dir)?;
             std::fs::create_dir_all(&subtitle_cache_dir)?;
             std::fs::create_dir_all(&thumb_cache_dir)?;
             std::fs::create_dir_all(&image_cache_dir)?;
@@ -262,16 +261,23 @@ pub fn run() {
                 .skip(1)
                 .find_map(|arg| version::parse_deep_link(&arg));
             let pansou = Arc::new(PansouService::new()?);
-            let danmaku = Arc::new(DanmakuService::new(db.clone(), ass_dir)?);
+            let danmaku = Arc::new(DanmakuService::new(db.clone())?);
             let tmdb = Arc::new(TmdbService::new()?);
             let douban = Arc::new(DoubanService::new()?);
             let anime = Arc::new(AnimeScheduleService::new()?);
             let search_stream = Arc::new(SearchStreamManager::new());
+            let shaders = Arc::new(shader::ShaderManager::new(data_dir.join("shaders"))?);
+            info!("[init] Anime4K shader dir: {:?}", shaders.shader_dir());
             let speed_test = Arc::new(SpeedTestService::new()?);
             let mpv = Arc::new(MpvController::new(app.handle().clone()));
             if let Ok(saved) = db.load_settings() {
                 let (r, g, b) = resolve_theme_bg_rgb(&saved);
                 embedded_mpv::set_webview_idle_background(r, g, b);
+                if let Ok((mode, scale, paths)) = shaders
+                    .resolve_shader_paths(&saved.mpv.shader_preset, saved.mpv.shader_scale)
+                {
+                    mpv.init_shader_config(&mode, scale, paths);
+                }
             }
             let resource_dir = app.path().resource_dir().ok();
             if let Some(main_win) = app.get_webview_window("main") {
@@ -355,6 +361,7 @@ pub fn run() {
                 douban,
                 anime,
                 search_stream,
+                shaders,
                 speed_test,
                 mpv,
                 subtitle_cache_dir,
@@ -373,9 +380,6 @@ pub fn run() {
             commands::quark_open_share_unified,
             commands::quark_get_session_unified,
             commands::quark_transfer_share,
-            commands::quark_list_saved_files,
-            commands::quark_delete_saved_files,
-            commands::quark_run_lru_cleanup,
             commands::quark_get_episode_qualities,
             commands::quark_download_subtitle,
             commands::play_quark_episode,
@@ -523,6 +527,8 @@ pub fn run() {
             player_commands::mpv_set_sub_delay,
             player_commands::mpv_set_sub_scale,
             player_commands::mpv_set_sub_pos,
+            player_commands::mpv_list_shader_presets,
+            player_commands::mpv_set_shader,
             player_commands::danmaku_get_comments,
             player_commands::danmaku_get_heatmap,
             player_commands::danmaku_preload_episode,

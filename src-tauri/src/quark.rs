@@ -6,8 +6,8 @@ use crate::filename::{
 };
 use crate::media_util::{decode_base58_json, encode_base58_json};
 use crate::models::{
-    QuarkPlayUrlItem, QuarkSessionInfo, QuarkSettings, QuarkShareFile, QuarkSubtitleFile,
-    QuarkTransferResult, SavedQuarkFileRecord,
+    NetdiskSavedFileRecord, QuarkPlayUrlItem, QuarkSessionInfo, QuarkSettings, QuarkShareFile,
+    QuarkSubtitleFile, QuarkTransferResult,
 };
 use chrono::Utc;
 use parking_lot::RwLock;
@@ -878,7 +878,7 @@ impl QuarkService {
         let session = self.resolve_session(session_id, &cookie).await?;
 
         if let Some(saved) = session.saved_file_ids.get(item_fid) {
-            let _ = self.db.touch_saved_quark_file(saved);
+            let _ = self.db.touch_netdisk_saved_file("quark", saved);
             return Ok(saved.clone());
         }
 
@@ -929,16 +929,17 @@ impl QuarkService {
         }
 
         let now = Utc::now().timestamp();
-        let _ = self.db.upsert_saved_quark_file(&SavedQuarkFileRecord {
+        let _ = self.db.upsert_netdisk_saved_file(&NetdiskSavedFileRecord {
+            provider: "quark".to_string(),
             saved_fid: saved_fid.clone(),
             share_id: session.share_id,
-            share_file_fid: item_fid.to_string(),
+            orig_fid: item_fid.to_string(),
+            file_name: item_name.to_string(),
+            size: item_size,
             folder_fid,
             folder_path,
-            file_name: item_name.to_string(),
-            file_size: item_size,
+            last_accessed_at: now,
             created_at: now,
-            last_played_at: now,
         });
 
         Ok(saved_fid)
@@ -1296,7 +1297,7 @@ impl QuarkService {
         }
 
         // Remove deleted fids from SQLite & in-memory session map
-        self.db.delete_saved_quark_files(fids)?;
+        self.db.delete_netdisk_saved_files("quark", fids)?;
         let fid_set: HashSet<&str> = fids.iter().map(String::as_str).collect();
         for session in self.sessions.write().values_mut() {
             session
@@ -1315,13 +1316,11 @@ impl QuarkService {
         if !settings.auto_cleanup || settings.cookie.trim().is_empty() {
             return Ok(0);
         }
-        let mut records = self.db.list_saved_quark_files()?;
-        // Ordered newest first in DB; sort oldest first for eviction
-        records.sort_by_key(|r| r.last_played_at);
-
+        let records = self.db.list_netdisk_saved_files(Some("quark"))?;
+        // Already ordered oldest first (`last_accessed_at ASC`) for LRU eviction
         let max_bytes = (settings.max_temp_size_gb.max(1.0) * 1024.0 * 1024.0 * 1024.0) as u64;
         let max_files = settings.max_temp_files.max(1);
-        let mut total_bytes: u64 = records.iter().map(|r| r.file_size).sum();
+        let mut total_bytes: u64 = records.iter().map(|r| r.size).sum();
         let mut total_count = records.len();
         let mut to_delete = Vec::new();
 
@@ -1334,7 +1333,7 @@ impl QuarkService {
             }
             to_delete.push(rec.saved_fid.clone());
             total_count = total_count.saturating_sub(1);
-            total_bytes = total_bytes.saturating_sub(rec.file_size);
+            total_bytes = total_bytes.saturating_sub(rec.size);
         }
 
         if to_delete.is_empty() {
