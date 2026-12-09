@@ -1,6 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { listen } from '@tauri-apps/api/event';
-import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import {
   CheckCircle2,
   CheckSquare,
@@ -20,6 +18,7 @@ import { BatchActionBar } from '@/components/BatchActionBar';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
 import { formatBytes, formatSpeed } from '@/lib/format';
+import { pickOpenDirectory, subscribeTauriEvent } from '@/lib/tauri';
 import { useApp } from '@/store/appStore';
 import type { DownloadTaskRecord } from '@/types';
 
@@ -67,10 +66,7 @@ export const DownloadsPage: React.FC = () => {
 
   useEffect(() => {
     void loadTasks();
-    if (!isTauriRuntime()) return;
-    let unlisten: (() => void) | null = null;
-    listen<DownloadTaskRecord>('download:progress', (ev) => {
-      const u = ev.payload;
+    return subscribeTauriEvent<DownloadTaskRecord>('download:progress', (u) => {
       setTasks((prev) => {
         const idx = prev.findIndex((t) => t.id === u.id);
         if (idx >= 0) {
@@ -80,14 +76,7 @@ export const DownloadsPage: React.FC = () => {
         }
         return [u, ...prev];
       });
-    })
-      .then((fn) => {
-        unlisten = fn;
-      })
-      .catch(() => {});
-    return () => {
-      unlisten?.();
-    };
+    });
   }, [loadTasks]);
 
   const counts = useMemo(() => {
@@ -275,17 +264,15 @@ export const DownloadsPage: React.FC = () => {
   const pickDownloadDir = async () => {
     if (!isTauriRuntime()) return;
     try {
-      const picked = await openDialog({
-        directory: true,
-        multiple: false,
+      const picked = await pickOpenDirectory({
         title: '选择离线下载保存根目录',
       });
-      if (typeof picked === 'string' && picked.trim()) {
+      if (picked) {
         await updateSettings({
           ...settings,
-          download: { ...settings.download, downloadDir: picked.trim() },
+          download: { ...settings.download, downloadDir: picked },
         });
-        setRootDir(picked.trim());
+        setRootDir(picked);
       }
     } catch (e) {
       showToast(getErrorMessage(e, '选择目录失败'), 'error');

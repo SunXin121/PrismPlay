@@ -1,6 +1,4 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
-import { openUrl } from '@tauri-apps/plugin-opener';
 import {
   Activity,
   AlertTriangle,
@@ -25,9 +23,12 @@ import { formatBytes, formatSpeed } from '@/lib/format';
 import {
   LOCAL_PREF_DEFS,
   LOCAL_SETTINGS_KEYS,
-  applyLocalSettingsSnapshot,
+  applyLocalPrefsToSettings,
+  clearLocalPrefsStorage,
+  extractLocalPrefsFromSettings,
   readLocalSettingsSnapshot,
 } from '@/lib/localSettings';
+import { openExternalUrl, pickOpenFile, pickSaveFile } from '@/lib/tauri';
 import { useApp, useProxyStats } from '@/store/appStore';
 import type {
   AppMetaInfo,
@@ -63,12 +64,13 @@ export const SystemSettingsSection: React.FC = () => {
   const [appMeta, setAppMeta] = useState<AppMetaInfo | null>(null);
   const [loading, setLoading] = useState(false);
 
-  // T7.3 Local Prefs 47-key whitelist panel
+  // T7.3 Local Prefs 47-key whitelist panel (synced bidirectionally with AppSettings SSoT)
   const [prefsOpen, setPrefsOpen] = useState(false);
   const [prefGroup, setPrefGroup] = useState('all');
-  const [localPrefs, setLocalPrefs] = useState<Record<string, string>>(() =>
+  const [auxLocalPrefs, setAuxLocalPrefs] = useState<Record<string, string>>(() =>
     readLocalSettingsSnapshot()
   );
+  const localPrefs = extractLocalPrefsFromSettings(settings, auxLocalPrefs);
 
   // T7.4 Migration & Reset
   const [conflictStrategy, setConflictStrategy] = useState<'merge' | 'overwrite' | 'skip'>('merge');
@@ -102,26 +104,26 @@ export const SystemSettingsSection: React.FC = () => {
   }, [loadInfo]);
 
   const setPrefValue = (key: string, val: string) => {
-    try {
-      localStorage.setItem(key, val);
-    } catch {
-      // ignore
-    }
-    setLocalPrefs((prev) => ({ ...prev, [key]: val }));
+    const { nextSettings } = applyLocalPrefsToSettings(settings, { [key]: val });
+    setAuxLocalPrefs(readLocalSettingsSnapshot());
+    void updateSettings(nextSettings, true);
   };
 
   const handleExportBackup = async () => {
     if (!isTauriRuntime()) return;
     try {
       const stamp = new Date().toISOString().slice(0, 10);
-      const path = await saveDialog({
+      const path = await pickSaveFile({
         title: '导出备份',
         defaultPath: `prismplay-backup-${stamp}.json`,
         filters: [{ name: 'JSON Backup', extensions: ['json'] }],
       });
       if (!path) return;
       setMigrating(true);
-      const bytes = await api.migrationExportToFile(path, readLocalSettingsSnapshot());
+      const bytes = await api.migrationExportToFile(
+        path,
+        extractLocalPrefsFromSettings(settings, auxLocalPrefs)
+      );
       showToast(`导出成功（${formatBytes(bytes)}）：${path}`, 'success');
     } catch (e) {
       showToast(getErrorMessage(e, '导出失败'), 'error');
@@ -133,21 +135,22 @@ export const SystemSettingsSection: React.FC = () => {
   const handleImportBackup = async () => {
     if (!isTauriRuntime()) return;
     try {
-      const path = await openDialog({
+      const path = await pickOpenFile({
         title: '导入备份',
-        multiple: false,
         filters: [{ name: 'JSON Files', extensions: ['json'] }],
       });
-      if (typeof path !== 'string' || !path) return;
+      if (!path) return;
       setMigrating(true);
       const res = await api.migrationImportFromFile(path, conflictStrategy);
       setImportSummary(res);
+      await reloadAllData();
       if (res.localPrefsImported > 0) {
         const synced = await api.localPrefsLoad().catch(() => ({}));
-        applyLocalSettingsSnapshot(synced);
-        setLocalPrefs(readLocalSettingsSnapshot());
+        const freshSettings = await api.getSettings().catch(() => settings);
+        const { nextSettings } = applyLocalPrefsToSettings(freshSettings, synced);
+        await updateSettings(nextSettings, true);
+        setAuxLocalPrefs(readLocalSettingsSnapshot());
       }
-      await reloadAllData();
       await loadInfo();
       showToast(res.message, 'success');
     } catch (e) {
@@ -323,7 +326,8 @@ export const SystemSettingsSection: React.FC = () => {
               type="button"
               onClick={async () => {
                 try {
-                  const n = await api.localPrefsSave(readLocalSettingsSnapshot());
+                  const snapshot = extractLocalPrefsFromSettings(settings, auxLocalPrefs);
+                  const n = await api.localPrefsSave(snapshot);
                   showToast(`已保存 ${n} 项本地偏好`, 'success');
                 } catch (e) {
                   showToast(getErrorMessage(e), 'error');
@@ -338,9 +342,10 @@ export const SystemSettingsSection: React.FC = () => {
               onClick={async () => {
                 try {
                   const data = await api.localPrefsLoad();
-                  const n = applyLocalSettingsSnapshot(data);
-                  setLocalPrefs(readLocalSettingsSnapshot());
-                  showToast(`已恢复 ${n} 项本地偏好`, 'success');
+                  const { nextSettings, appliedCount } = applyLocalPrefsToSettings(settings, data);
+                  await updateSettings(nextSettings, true);
+                  setAuxLocalPrefs(readLocalSettingsSnapshot());
+                  showToast(`已恢复 ${appliedCount} 项本地偏好`, 'success');
                 } catch (e) {
                   showToast(getErrorMessage(e), 'error');
                 }
@@ -353,7 +358,11 @@ export const SystemSettingsSection: React.FC = () => {
               type="button"
               onClick={() => {
                 const payload = JSON.stringify(
-                  { version: 1, updatedAt: Date.now(), data: readLocalSettingsSnapshot() },
+                  {
+                    version: 1,
+                    updatedAt: Date.now(),
+                    data: extractLocalPrefsFromSettings(settings, auxLocalPrefs),
+                  },
                   null,
                   2
                 );
@@ -386,9 +395,10 @@ export const SystemSettingsSection: React.FC = () => {
                     } & Record<string, unknown>;
                     const src =
                       parsed.data && typeof parsed.data === 'object' ? parsed.data : parsed;
-                    const n = applyLocalSettingsSnapshot(src);
-                    setLocalPrefs(readLocalSettingsSnapshot());
-                    showToast(`已导入 ${n} 项白名单本地偏好`, 'success');
+                    const { nextSettings, appliedCount } = applyLocalPrefsToSettings(settings, src);
+                    await updateSettings(nextSettings, true);
+                    setAuxLocalPrefs(readLocalSettingsSnapshot());
+                    showToast(`已导入 ${appliedCount} 项白名单本地偏好`, 'success');
                   } catch (err) {
                     showToast(getErrorMessage(err, 'JSON 解析失败'), 'error');
                   }
@@ -523,7 +533,7 @@ export const SystemSettingsSection: React.FC = () => {
               </span>
               <button
                 type="button"
-                onClick={() => void openUrl(verResult.releaseUrl).catch(() => {})}
+                onClick={() => void openExternalUrl(verResult.releaseUrl)}
                 className="inline-flex items-center gap-1 text-[11px] text-sky-600 dark:text-sky-400 hover:underline"
               >
                 <span>查看 Release</span>
@@ -647,14 +657,8 @@ export const SystemSettingsSection: React.FC = () => {
           setResetting(true);
           try {
             await api.systemFactoryReset(true);
-            for (const k of LOCAL_SETTINGS_KEYS) {
-              try {
-                localStorage.removeItem(k);
-              } catch {
-                // ignore
-              }
-            }
-            setLocalPrefs({});
+            clearLocalPrefsStorage();
+            setAuxLocalPrefs({});
             await reloadAllData();
             await loadInfo();
             setConfirmReset(false);

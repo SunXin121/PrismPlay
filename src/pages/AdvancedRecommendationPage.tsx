@@ -8,6 +8,7 @@ import {
   getErrorMessage,
   isTauriRuntime,
 } from '@/lib/api';
+import { getRouteSnapshotKey } from '@/lib/router';
 import { useApp } from '@/store/appStore';
 import type { CmsVideoItem, SourceScriptSummary } from '@/types';
 
@@ -53,9 +54,10 @@ export const AdvancedRecommendationPage: React.FC<AdvancedRecommendationPageProp
     showToast,
   } = useApp();
 
+  const snapshotKey = getRouteSnapshotKey({ name: 'advanced-recommendation' });
   const restored =
     navigationAction === 'pop'
-      ? getPageSnapshot<AdvRecSnapshot>('advanced-recommendation')
+      ? getPageSnapshot<AdvRecSnapshot>(snapshotKey)
       : undefined;
 
   const [sources, setSources] = useState<SourceScriptSummary[]>(restored?.sources ?? []);
@@ -96,7 +98,7 @@ export const AdvancedRecommendationPage: React.FC<AdvancedRecommendationPageProp
   }, []);
 
   useEffect(() => {
-    savePageSnapshot<AdvRecSnapshot>('advanced-recommendation', {
+    savePageSnapshot<AdvRecSnapshot>(snapshotKey, {
       sources,
       selectedKey,
       items,

@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { listen } from '@tauri-apps/api/event';
 import {
   CheckCircle2,
   CheckSquare,
@@ -14,6 +13,7 @@ import { BatchActionBar } from '@/components/BatchActionBar';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Select } from '@/components/Select';
 import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
+import { subscribeTauriEvent } from '@/lib/tauri';
 import { formatRelativeTime } from '@/lib/format';
 import { useApp } from '@/store/appStore';
 import type { ScheduledTaskInfo, ScheduledTaskLogEntry } from '@/types';
@@ -65,15 +65,14 @@ export const SchedulerSettingsSection: React.FC = () => {
 
   useEffect(() => {
     void loadAll();
-    if (!isTauriRuntime()) return;
-
-    const unsubs: Array<() => void> = [];
-    listen<ScheduledTaskInfo[]>('scheduler:tasks', (ev) => {
-      setTasks(ev.payload);
-    }).then((u) => unsubs.push(u));
-    listen<ScheduledTaskLogEntry>('scheduler:event', (ev) => {
-      setLogs((prev) => [ev.payload, ...prev].slice(0, 60));
-    }).then((u) => unsubs.push(u));
+    const unsubs = [
+      subscribeTauriEvent<ScheduledTaskInfo[]>('scheduler:tasks', (payload) => {
+        setTasks(payload);
+      }),
+      subscribeTauriEvent<ScheduledTaskLogEntry>('scheduler:event', (payload) => {
+        setLogs((prev) => [payload, ...prev].slice(0, 60));
+      }),
+    ];
 
     return () => {
       unsubs.forEach((u) => u());

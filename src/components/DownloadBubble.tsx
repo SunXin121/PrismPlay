@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { listen } from '@tauri-apps/api/event';
 import { Download, Loader2 } from 'lucide-react';
 import { api, isTauriRuntime } from '@/lib/api';
 import { formatSpeed } from '@/lib/format';
+import { subscribeTauriEvent } from '@/lib/tauri';
 import { useApp } from '@/store/appStore';
 import type { DownloadTaskRecord } from '@/types';
 
@@ -21,9 +21,7 @@ export const DownloadBubble: React.FC = () => {
       })
       .catch(() => {});
 
-    let unlisten: (() => void) | null = null;
-    listen<DownloadTaskRecord>('download:progress', (ev) => {
-      const updated = ev.payload;
+    const unlisten = subscribeTauriEvent<DownloadTaskRecord>('download:progress', (updated) => {
       setTasks((prev) => {
         const idx = prev.findIndex((t) => t.id === updated.id);
         if (idx >= 0) {
@@ -33,15 +31,11 @@ export const DownloadBubble: React.FC = () => {
         }
         return [updated, ...prev];
       });
-    })
-      .then((fn) => {
-        unlisten = fn;
-      })
-      .catch(() => {});
+    });
 
     return () => {
       active = false;
-      unlisten?.();
+      unlisten();
     };
   }, []);
 

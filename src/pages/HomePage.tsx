@@ -20,6 +20,7 @@ import {
   isTauriRuntime,
 } from '@/lib/api';
 import { extractYear } from '@/lib/format';
+import { getRouteSnapshotKey } from '@/lib/router';
 import { useApp } from '@/store/appStore';
 import type {
   BangumiCalendarItem,
@@ -123,7 +124,8 @@ export const HomePage: React.FC = () => {
   const hasTmdb = Boolean(settings.tmdb.apiKey.trim());
   const settingsSig = `${home.bannerEnabled}|${home.bannerDataSource}|${home.discoverDefaultSource}|${hasTmdb ? '1' : '0'}|${settings.douban.primaryProxyType}|${settings.douban.backupProxyType}|${settings.anime.bangumiSource}`;
 
-  const rawSnapshot = getPageSnapshot<HomeSnapshot>('home');
+  const snapshotKey = getRouteSnapshotKey({ name: 'home' });
+  const rawSnapshot = getPageSnapshot<HomeSnapshot>(snapshotKey);
   const snapshotHasData = Boolean(
     rawSnapshot &&
       (rawSnapshot.feed.bannerSlides.length > 0 ||
@@ -162,7 +164,7 @@ export const HomePage: React.FC = () => {
       feed.upcoming.length > 0 ||
       feed.duanju.length > 0;
     if (!hasData) return;
-    savePageSnapshot<HomeSnapshot>('home', {
+    savePageSnapshot<HomeSnapshot>(snapshotKey, {
       activeTab,
       feed,
       savedAt: Date.now(),

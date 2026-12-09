@@ -5,14 +5,8 @@
  * Preserves transparent `body` cutout regions when embedded libmpv OpenGL host is active.
  */
 
-export type BuiltInThemeId =
-  | 'default'
-  | 'dark_blue'
-  | 'purple_dream'
-  | 'green_forest'
-  | 'orange_sunset'
-  | 'pink_candy'
-  | 'cyan_ocean';
+import type { BuiltInThemeId } from '@/types';
+export type { BuiltInThemeId };
 
 export interface BuiltInThemeDef {
   id: BuiltInThemeId;

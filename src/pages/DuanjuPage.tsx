@@ -3,6 +3,7 @@ import { Loader2, RefreshCw, Settings, Smartphone } from 'lucide-react';
 import { ScrollableRow } from '@/components/ScrollableRow';
 import { VideoCard } from '@/components/VideoCard';
 import { api, buildLocalProxyImageUrl, getErrorMessage, isTauriRuntime } from '@/lib/api';
+import { getRouteSnapshotKey } from '@/lib/router';
 import { useApp } from '@/store/appStore';
 import type { CmsVideoItem, DuanjuSourceInfo } from '@/types';
 
@@ -34,8 +35,9 @@ export const DuanjuPage: React.FC<DuanjuPageProps> = ({ initialSourceKey }) => {
     showToast,
   } = useApp();
 
+  const snapshotKey = getRouteSnapshotKey({ name: 'duanju' });
   const restored =
-    navigationAction === 'pop' ? getPageSnapshot<DuanjuSnapshot>('duanju') : undefined;
+    navigationAction === 'pop' ? getPageSnapshot<DuanjuSnapshot>(snapshotKey) : undefined;
 
   const [sources, setSources] = useState<DuanjuSourceInfo[]>(restored?.sources ?? []);
   const [activeSourceKey, setActiveSourceKey] = useState(
@@ -50,7 +52,7 @@ export const DuanjuPage: React.FC<DuanjuPageProps> = ({ initialSourceKey }) => {
   const [loadingVideos, setLoadingVideos] = useState(false);
 
   useEffect(() => {
-    savePageSnapshot<DuanjuSnapshot>('duanju', {
+    savePageSnapshot<DuanjuSnapshot>(snapshotKey, {
       sources,
       activeSourceKey,
       activeTypeId,

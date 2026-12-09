@@ -1,6 +1,9 @@
 import type { EpisodeFilterConfig, EpisodeProgressEntry } from '@/types';
 
-/** Subtitle format & language sorting helper mirroring Rust `subtitle_priority_score` (T3.5). */
+/**
+ * Subtitle format & language sorting helper matching Rust `subtitle::subtitle_priority_score`
+ * across all 13 supported formats and Chinese simplified/traditional/bilingual tags.
+ */
 export function getSubtitlePriority(name: string): number {
   const lower = (name || '').toLowerCase();
   let score = 50;
@@ -8,12 +11,16 @@ export function getSubtitlePriority(name: string): number {
   else if (lower.endsWith('.srt')) score = 300;
   else if (lower.endsWith('.vtt')) score = 220;
   else if (lower.endsWith('.sup') || lower.endsWith('.pgs')) score = 160;
+  else if (lower.endsWith('.ttml') || lower.endsWith('.dfxp') || lower.endsWith('.xml')) score = 130;
+  else if (lower.endsWith('.sbv') || lower.endsWith('.sub') || lower.endsWith('.lrc')) score = 120;
 
   if (lower.includes('双语') || lower.includes('chs&') || lower.includes('sc&')) score += 90;
   else if (
     lower.includes('chs') ||
     lower.includes('.sc.') ||
     lower.includes('zh-cn') ||
+    lower.includes('zh-hans') ||
+    lower.includes('.gb.') ||
     lower.includes('简')
   )
     score += 80;
@@ -21,6 +28,8 @@ export function getSubtitlePriority(name: string): number {
     lower.includes('cht') ||
     lower.includes('.tc.') ||
     lower.includes('zh-tw') ||
+    lower.includes('zh-hant') ||
+    lower.includes('big5') ||
     lower.includes('繁')
   )
     score += 65;

@@ -266,6 +266,46 @@ export function getRouteSnapshotKey(route: AppRoute): string {
   }
 }
 
+/** Parse a `NotificationRecord.linkJson` payload into a validated `AppRoute` without unsafe casts. */
+export function parseNotificationLink(rawJson?: string | null): AppRoute | null {
+  if (!rawJson?.trim()) return null;
+  try {
+    const link = JSON.parse(rawJson) as {
+      route?: string;
+      tab?: string;
+      query?: string;
+    };
+    if (!link?.route) return null;
+    if (link.route.startsWith('#') || link.route.startsWith('/')) {
+      return parseRoute(link.route.startsWith('#') ? link.route : `#${link.route}`);
+    }
+    switch (link.route) {
+      case 'library':
+        return {
+          name: 'library',
+          tab: link.tab === 'history' ? 'history' : 'favorites',
+        };
+      case 'settings': {
+        const tab = link.tab as SettingsSectionId | undefined;
+        return {
+          name: 'settings',
+          tab: tab && VALID_SETTINGS_TABS.has(tab) ? tab : 'general',
+        };
+      }
+      case 'search':
+        return link.query
+          ? { name: 'search', query: link.query, tab: 'sources' }
+          : { name: 'search' };
+      case 'downloads':
+        return { name: 'downloads' };
+      default:
+        return parseRoute(`#/${link.route}`);
+    }
+  } catch {
+    return null;
+  }
+}
+
 // ─── Global Progress Bar & Error Event Bus (MoonTVPlus pattern) ──────────────
 
 export function startTopProgress(): void {

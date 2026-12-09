@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Megaphone, X } from 'lucide-react';
+import { getAnnouncementAckVersion, setAnnouncementAckVersion } from '@/lib/storageKeys';
 import type { HomeSettings } from '@/types';
 
-const ACK_KEY = 'prismplay_announcement_ack_version';
 let shownInThisSession = false;
 
 interface AnnouncementModalProps {
@@ -37,16 +37,9 @@ export const AnnouncementModal: React.FC<AnnouncementModalProps> = ({
       }
       return;
     }
-    try {
-      const ack = localStorage.getItem(ACK_KEY);
-      if (ack !== versionToken) {
-        setAutoOpen(true);
-      }
-    } catch {
-      if (!shownInThisSession) {
-        shownInThisSession = true;
-        setAutoOpen(true);
-      }
+    const ack = getAnnouncementAckVersion();
+    if (ack !== versionToken) {
+      setAutoOpen(true);
     }
   }, [
     settingsLoaded,
@@ -60,11 +53,7 @@ export const AnnouncementModal: React.FC<AnnouncementModalProps> = ({
 
   const dismiss = () => {
     if (home.announcementMode !== 'every') {
-      try {
-        localStorage.setItem(ACK_KEY, versionToken);
-      } catch {
-        // ignore
-      }
+      setAnnouncementAckVersion(versionToken);
     }
     shownInThisSession = true;
     setAutoOpen(false);

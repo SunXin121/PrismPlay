@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { listen } from '@tauri-apps/api/event';
 import {
   Activity,
   ArrowDown,
@@ -22,6 +21,7 @@ import {
 import { BatchActionBar } from '@/components/BatchActionBar';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
+import { subscribeTauriEvent } from '@/lib/tauri';
 import { useApp } from '@/store/appStore';
 import type {
   AppSettings,
@@ -136,18 +136,13 @@ export const CmsSourcesTab: React.FC<CmsSourcesTabProps> = ({ draft, setDraft })
   }, [loadSources]);
 
   useEffect(() => {
-    if (!isTauriRuntime()) return;
-    let unlisten: (() => void) | undefined;
-    listen<SourceValidationProgressEvent>('sources:validate_progress', (ev) => {
-      const { completed, total, result } = ev.payload;
-      setValProgress({ completed, total });
-      setValResults((prev) => ({ ...prev, [result.key]: result }));
-    }).then((u) => {
-      unlisten = u;
-    });
-    return () => {
-      unlisten?.();
-    };
+    return subscribeTauriEvent<SourceValidationProgressEvent>(
+      'sources:validate_progress',
+      ({ completed, total, result }) => {
+        setValProgress({ completed, total });
+        setValResults((prev) => ({ ...prev, [result.key]: result }));
+      }
+    );
   }, []);
 
   const filteredSources = useMemo(() => {

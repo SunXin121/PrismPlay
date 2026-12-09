@@ -10,17 +10,9 @@ import {
 } from 'lucide-react';
 import { Drawer } from '@/components/Drawer';
 import { Select } from '@/components/Select';
+import { DEFAULT_HOME_MODULES } from '@/lib/settingsDefaults';
 import { useApp } from '@/store/appStore';
-import type { HomeModuleConfig, HomeSettings } from '@/types';
-
-const DEFAULT_MODULES: HomeModuleConfig[] = [
-  { id: 'movies', label: '热门电影', enabled: true },
-  { id: 'duanju', label: '热播短剧', enabled: true },
-  { id: 'bangumi', label: '新番放送', enabled: true },
-  { id: 'tvs', label: '热门剧集', enabled: true },
-  { id: 'shows', label: '热门综艺', enabled: true },
-  { id: 'upcoming', label: '即将上映', enabled: true },
-];
+import type { HomeSettings } from '@/types';
 
 interface HomeCustomizeDrawerProps {
   open: boolean;
@@ -142,7 +134,7 @@ export const HomeCustomizeDrawer: React.FC<HomeCustomizeDrawerProps> = ({
             <button
               type="button"
               onClick={() =>
-                setDraft({ ...draft, modules: DEFAULT_MODULES.map((m) => ({ ...m })) })
+                setDraft({ ...draft, modules: DEFAULT_HOME_MODULES.map((m) => ({ ...m })) })
               }
               className="inline-flex items-center gap-1 text-[11px] text-gray-500 hover:text-brand-500"
             >

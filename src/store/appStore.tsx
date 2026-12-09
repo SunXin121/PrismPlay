@@ -7,9 +7,9 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { listen } from '@tauri-apps/api/event';
 import { api, getErrorMessage, isTauriRuntime, setProxyAuthToken } from '@/lib/api';
 import { detectNetdiskLinkLocal, looksLikeQuarkLink, normalizeCloudToProvider } from '@/lib/format';
+import { isDuanjuVerticalDisabled } from '@/lib/localSettings';
 import {
   finishTopProgress,
   parseRoute,
@@ -23,6 +23,14 @@ import {
   getActiveLine,
   quarkSessionToUnified,
 } from '@/lib/session';
+import {
+  DEFAULT_MPV_STATE,
+  DEFAULT_PROXY_STATS,
+  DEFAULT_SETTINGS,
+  mergeWithDefaultSettings,
+} from '@/lib/settingsDefaults';
+import { getSidebarCollapsed, setSidebarCollapsed as persistSidebarCollapsed } from '@/lib/storageKeys';
+import { subscribeTauriEvent } from '@/lib/tauri';
 import { applyRuntimeTheme, resolveThemeBgRgb } from '@/lib/themes';
 import type {
   AppRoute,
@@ -30,6 +38,7 @@ import type {
   CmsVideoItem,
   DanmakuLoadedInfo,
   FavoriteItem,
+  FavoriteItemInput,
   MediaHttpHeaders,
   MediaProxyMode,
   MpvDetectInfo,
@@ -53,366 +62,6 @@ interface HistoryEntry {
   route: AppRoute;
   scrollY: number;
 }
-
-const DEFAULT_HOME_MODULES = [
-  { id: 'movies', label: '热门电影', enabled: true },
-  { id: 'duanju', label: '热播短剧', enabled: true },
-  { id: 'bangumi', label: '新番放送', enabled: true },
-  { id: 'tvs', label: '热门剧集', enabled: true },
-  { id: 'shows', label: '热门综艺', enabled: true },
-  { id: 'upcoming', label: '即将上映', enabled: true },
-];
-
-const DEFAULT_SETTINGS: AppSettings = {
-  theme: 'dark',
-  site: {
-    siteName: 'PrismPlay',
-    badgeText: '',
-    saveLivePlayRecords: true,
-    maxPlayRecords: 200,
-    navFeatures: {
-      discover: true,
-      pansou: true,
-      sourceSearch: true,
-      advancedRecommendation: false,
-      live: false,
-      webLive: false,
-      duanju: false,
-      downloads: false,
-    },
-  },
-  sources: {
-    disableYellowFilter: false,
-    searchDownstreamMaxPage: 5,
-    videoSourceOrder: [],
-    pinnedSources: [],
-    subscription: {
-      url: '',
-      autoUpdate: false,
-      lastCheck: '',
-      proxy: '',
-    },
-    tvboxBridge: {
-      enabled: false,
-      baseUrl: '',
-      token: '',
-      configUrl: '',
-      selectedDepotUrl: '',
-      depot: null,
-      sites: [],
-      blockedLocalSites: [],
-    },
-    adFilter: {
-      enabled: true,
-      stripDiscontinuity: true,
-      filterDiscontinuityAds: true,
-      customKeywords: [],
-      customCode: '',
-      version: 0,
-    },
-  },
-  quark: {
-    enabled: true,
-    cookie: '',
-    savePath: '/PrismPlay_Temp',
-    playMode: 'direct_first',
-    multiThread: true,
-    concurrency: 6,
-    chunkSizeKb: 1024,
-    autoCleanup: true,
-    maxTempFiles: 12,
-    maxTempSizeGb: 80,
-  },
-  netdisk: {
-    uc: {
-      enabled: false,
-      cookie: '',
-      token: '',
-      savePath: '/PrismPlay_Temp',
-      autoCleanup: true,
-      maxTempFiles: 12,
-      maxTempSizeGb: 80,
-    },
-    baidu: { enabled: false, cookie: '' },
-    tianyi: { enabled: false, account: '', password: '' },
-    pan123: { enabled: false, account: '', password: '' },
-    cmcc: { enabled: false, authorization: '' },
-    pan115: { enabled: false, cookie: '' },
-  },
-  pansou: {
-    enabled: true,
-    apiUrl: '',
-    username: '',
-    password: '',
-    defaultCloudTypes: ['quark'],
-    keywordBlacklist: [],
-    prioritizeConfigured: true,
-  },
-  live: {
-    enabled: true,
-    refreshIntervalHours: 12,
-    defaultUa: 'AptvPlayer/1.4.10',
-    allowHttp: true,
-    webLiveEnabled: true,
-    douyinCookie: '',
-  },
-  download: {
-    downloadDir: '',
-    maxConcurrentTasks: 2,
-    threadsPerTask: 6,
-    remuxMp4: false,
-    preferOfflinePlayback: true,
-  },
-  danmaku: {
-    enabled: true,
-    sourceType: 'builtin',
-    apiBase: 'http://localhost:9321',
-    apiToken: '87654321',
-    autoMatch: true,
-    opacity: 0.82,
-    fontSize: 40,
-    fontName: 'Noto Sans CJK SC',
-    durationSec: 12,
-    displayArea: 0.55,
-    displayPosition: 'top',
-    bold: true,
-    outline: 1.8,
-    maxCount: 6000,
-    timeShiftSec: 0,
-    blockTop: false,
-    blockBottom: false,
-    blockScroll: false,
-    blockColor: false,
-    heatmapEnabled: true,
-    traditionalToSimplified: false,
-    preloadNext: true,
-    defaultAutoLoad: true,
-  },
-  tmdb: {
-    apiKey: '',
-    apiBaseUrl: 'https://api.themoviedb.org',
-    imageBaseUrl: 'https://image.tmdb.org',
-    proxyUrl: '',
-    language: 'zh-CN',
-  },
-  douban: {
-    primaryProxyType: 'direct',
-    primaryProxyUrl: '',
-    backupProxyType: 'cmliussss-cdn-tencent',
-    backupProxyUrl: '',
-    imageProxyMode: 'local',
-    imageCustomBaseUrl: '',
-    cookie: '',
-    minIntervalMs: 200,
-    enableComments: true,
-    recommendationSource: 'mixed',
-  },
-  anime: {
-    bangumiSource: 'direct',
-    bangumiBackupSource: 'sakura',
-    bangumiCustomBaseUrl: '',
-    bangumiProxyUrl: '',
-    bangumiImageMode: 'local',
-    bangumiImageCustomBaseUrl: '',
-    scheduleSource: 'auto',
-  },
-  home: {
-    bannerEnabled: true,
-    bannerDataSource: 'douban',
-    bannerHeightScale: 1.0,
-    modules: DEFAULT_HOME_MODULES,
-    discoverDefaultSource: 'douban',
-    announcementEnabled: false,
-    announcementTitle: '站点公告',
-    announcementContent: '',
-    announcementMode: 'once',
-    announcementVersion: '1',
-    festiveFireworks: 'auto',
-    customBackgroundUrl: '',
-    customBackgroundOpacity: 0.22,
-    rateBadgeStyle: 'flag',
-  },
-  customCategories: [],
-  appearance: {
-    builtInTheme: 'default',
-    enableBuiltInTheme: true,
-    customCss: '',
-    desktopNotificationsEnabled: true,
-    autoCheckUpdates: true,
-    updateRepoUrl: '',
-  },
-  mpv: {
-    customPath: '',
-    vo: 'gpu-next',
-    hwdec: 'auto-safe',
-    hdrPassthrough: false,
-    toneMapping: 'auto',
-    cacheMb: 64,
-    extraArgs: '',
-    autoNextEpisode: true,
-    playerBackend: 'mpv',
-    embedded: true,
-    shaderPreset: 'off',
-    shaderScale: 2,
-    seekStepSeconds: 5,
-    quickForwardSeconds: 30,
-    longPressSpeed: 3,
-    bufferPreset: 'balanced',
-    preloadNextEpisode: false,
-    disablePlaybackThumbnail: false,
-    progressThumbIcon: 'default',
-    progressThumbCustomUrl: '',
-    loadingStyle: 'classic',
-    enableOptimization: true,
-    optimizationStrategy: 'balanced',
-    optimizationMode: 'fast',
-    optimizationTimeoutMs: 6000,
-    customExternalPlayers: [],
-  },
-};
-
-function mergeHomeModules(raw?: AppSettings['home']['modules']) {
-  if (!Array.isArray(raw) || raw.length === 0) {
-    return DEFAULT_HOME_MODULES.map((m) => ({ ...m }));
-  }
-  const byId = new Map(DEFAULT_HOME_MODULES.map((m) => [m.id, m]));
-  const seen = new Set<string>();
-  const out = [];
-  for (const item of raw) {
-    if (!item?.id || seen.has(item.id) || !byId.has(item.id)) continue;
-    seen.add(item.id);
-    const def = byId.get(item.id)!;
-    out.push({
-      id: item.id,
-      label: item.label?.trim() || def.label,
-      enabled: item.enabled !== false,
-    });
-  }
-  for (const def of DEFAULT_HOME_MODULES) {
-    if (!seen.has(def.id)) out.push({ ...def });
-  }
-  return out;
-}
-
-function mergeWithDefaultSettings(raw: Partial<AppSettings>): AppSettings {
-  return {
-    theme: raw.theme || DEFAULT_SETTINGS.theme,
-    site: {
-      ...DEFAULT_SETTINGS.site,
-      ...(raw.site || {}),
-      navFeatures: {
-        ...DEFAULT_SETTINGS.site.navFeatures,
-        ...(raw.site?.navFeatures || {}),
-      },
-    },
-    sources: {
-      ...DEFAULT_SETTINGS.sources,
-      ...(raw.sources || {}),
-      videoSourceOrder: raw.sources?.videoSourceOrder ?? [],
-      pinnedSources: raw.sources?.pinnedSources ?? [],
-      subscription: {
-        ...DEFAULT_SETTINGS.sources.subscription,
-        ...(raw.sources?.subscription || {}),
-      },
-      tvboxBridge: {
-        ...DEFAULT_SETTINGS.sources.tvboxBridge,
-        ...(raw.sources?.tvboxBridge || {}),
-        sites: raw.sources?.tvboxBridge?.sites ?? [],
-        blockedLocalSites: raw.sources?.tvboxBridge?.blockedLocalSites ?? [],
-      },
-      adFilter: {
-        ...DEFAULT_SETTINGS.sources.adFilter,
-        ...(raw.sources?.adFilter || {}),
-        customKeywords: raw.sources?.adFilter?.customKeywords ?? [],
-      },
-    },
-    quark: { ...DEFAULT_SETTINGS.quark, ...(raw.quark || {}) },
-    netdisk: {
-      uc: { ...DEFAULT_SETTINGS.netdisk.uc, ...(raw.netdisk?.uc || {}) },
-      baidu: { ...DEFAULT_SETTINGS.netdisk.baidu, ...(raw.netdisk?.baidu || {}) },
-      tianyi: { ...DEFAULT_SETTINGS.netdisk.tianyi, ...(raw.netdisk?.tianyi || {}) },
-      pan123: { ...DEFAULT_SETTINGS.netdisk.pan123, ...(raw.netdisk?.pan123 || {}) },
-      cmcc: { ...DEFAULT_SETTINGS.netdisk.cmcc, ...(raw.netdisk?.cmcc || {}) },
-      pan115: { ...DEFAULT_SETTINGS.netdisk.pan115, ...(raw.netdisk?.pan115 || {}) },
-    },
-    pansou: {
-      ...DEFAULT_SETTINGS.pansou,
-      ...(raw.pansou || {}),
-      defaultCloudTypes: Array.isArray(raw.pansou?.defaultCloudTypes)
-        ? raw.pansou.defaultCloudTypes
-        : DEFAULT_SETTINGS.pansou.defaultCloudTypes,
-      keywordBlacklist: Array.isArray(raw.pansou?.keywordBlacklist)
-        ? raw.pansou.keywordBlacklist
-        : [],
-      prioritizeConfigured: raw.pansou?.prioritizeConfigured !== false,
-    },
-    live: {
-      ...DEFAULT_SETTINGS.live,
-      ...(raw.live || {}),
-    },
-    download: {
-      ...DEFAULT_SETTINGS.download,
-      ...(raw.download || {}),
-    },
-    danmaku: { ...DEFAULT_SETTINGS.danmaku, ...(raw.danmaku || {}) },
-    tmdb: { ...DEFAULT_SETTINGS.tmdb, ...(raw.tmdb || {}) },
-    douban: { ...DEFAULT_SETTINGS.douban, ...(raw.douban || {}) },
-    anime: { ...DEFAULT_SETTINGS.anime, ...(raw.anime || {}) },
-    home: {
-      ...DEFAULT_SETTINGS.home,
-      ...(raw.home || {}),
-      modules: mergeHomeModules(raw.home?.modules),
-    },
-    customCategories: Array.isArray(raw.customCategories) ? raw.customCategories : [],
-    appearance: {
-      ...DEFAULT_SETTINGS.appearance,
-      ...(raw.appearance || {}),
-    },
-    mpv: {
-      ...DEFAULT_SETTINGS.mpv,
-      ...(raw.mpv || {}),
-      customExternalPlayers: Array.isArray(raw.mpv?.customExternalPlayers)
-        ? raw.mpv.customExternalPlayers
-        : [],
-    },
-  };
-}
-
-const DEFAULT_MPV_STATE: MpvState = {
-  running: false,
-  connected: false,
-  embeddedActive: false,
-  paused: false,
-  eofReached: false,
-  timePos: 0,
-  duration: 0,
-  cacheDuration: 0,
-  volume: 100,
-  muted: false,
-  speed: 1,
-  mediaTitle: '',
-  danmakuVisible: true,
-  tracks: [],
-  videoParams: {},
-  activeShaderPreset: 'off',
-  activeShaderScale: 2,
-  subDelay: 0,
-  subScale: 1,
-  subPos: 100,
-};
-
-const DEFAULT_PROXY_STATS: ProxyStats = {
-  port: 0,
-  authToken: '',
-  speedBytesPerSec: 0,
-  totalBytesDownloaded: 0,
-  activeStreams: 0,
-  activeChunkRequests: 0,
-  cacheHits: 0,
-  cacheMisses: 0,
-  cacheBytes: 0,
-  urlRefreshes: 0,
-};
 
 const MAX_HISTORY_ENTRIES = 40;
 let historySeq = 1;
@@ -491,7 +140,7 @@ interface AppContextValue {
   favorites: FavoriteItem[];
   favoriteKeys: Set<string>;
   refreshFavorites: () => Promise<void>;
-  toggleFavorite: (item: Omit<FavoriteItem, 'addedAt'>) => Promise<boolean>;
+  toggleFavorite: (item: FavoriteItemInput) => Promise<boolean>;
   sessionCache: Record<string, QuarkSessionInfo>;
   putSessionCache: (info: QuarkSessionInfo) => void;
   unifiedSessionCache: Record<string, UnifiedPlaySession>;
@@ -586,13 +235,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     index: 0,
     action: 'replace',
   }));
-  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('prismplay_sidebar_collapsed') === '1';
-    } catch {
-      return false;
-    }
-  });
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => getSidebarCollapsed());
   const [quickPlayOpen, setQuickPlayOpen] = useState(false);
   const [notificationPanelOpen, setNotificationPanelOpen] = useState(false);
   const [unreadNotificationCount, setUnreadNotificationCount] = useState(0);
@@ -725,20 +368,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     if (!isTauriRuntime()) return;
     void refreshUnreadNotifications();
-    let unlisten: (() => void) | null = null;
-    listen<{ title?: string }>('notification:new', (ev) => {
+    return subscribeTauriEvent<{ title?: string }>('notification:new', (payload) => {
       void refreshUnreadNotifications();
-      if (ev.payload?.title) {
-        showToast(`新通知：${ev.payload.title}`, 'info');
+      if (payload?.title) {
+        showToast(`新通知：${payload.title}`, 'info');
       }
-    })
-      .then((fn) => {
-        unlisten = fn;
-      })
-      .catch(() => {});
-    return () => {
-      unlisten?.();
-    };
+    });
   }, [refreshUnreadNotifications, showToast]);
 
   // Keep URL hash synchronized with active AppRoute
@@ -872,11 +507,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const handleSetSidebarCollapsed = useCallback((v: boolean) => {
     setSidebarCollapsed(v);
-    try {
-      localStorage.setItem('prismplay_sidebar_collapsed', v ? '1' : '0');
-    } catch {
-      // ignore
-    }
+    persistSidebarCollapsed(v);
   }, []);
 
   const refreshPlayRecords = useCallback(async () => {
@@ -958,22 +589,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     })();
 
-    const unlisteners: Array<() => void> = [];
-    listen<MpvState>('mpv:state', (e) => {
-      setMpvState(e.payload);
-    }).then((u) => unlisteners.push(u));
-
-    listen<ProxyStats>('proxy:stats', (e) => {
-      setProxyAuthToken(e.payload.authToken);
-      setProxyStats((prev) => (isSameProxyStats(prev, e.payload) ? prev : e.payload));
-    }).then((u) => unlisteners.push(u));
-
-    listen('sources:changed', () => {
-      void refreshSourceMeta();
-    }).then((u) => unlisteners.push(u));
+    const unsubs = [
+      subscribeTauriEvent<MpvState>('mpv:state', (payload) => {
+        setMpvState(payload);
+      }),
+      subscribeTauriEvent<ProxyStats>('proxy:stats', (payload) => {
+        setProxyAuthToken(payload.authToken);
+        setProxyStats((prev) => (isSameProxyStats(prev, payload) ? prev : payload));
+      }),
+      subscribeTauriEvent('sources:changed', () => {
+        void refreshSourceMeta();
+      }),
+    ];
 
     return () => {
-      unlisteners.forEach((u) => u());
+      unsubs.forEach((u) => u());
     };
   }, [refreshSourceMeta, showToast]);
 
@@ -1219,13 +849,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const openDuanjuAndPlay = useCallback(
     async (item: CmsVideoItem, initialEpisodeIndex = 0) => {
-      let disableVertical = false;
-      try {
-        disableVertical = localStorage.getItem('disableDuanjuVertical') === 'true';
-      } catch {
-        // ignore
-      }
-      if (disableVertical) {
+      if (isDuanjuVerticalDisabled()) {
         await openSourceItemAndPlay(item);
         return;
       }
@@ -1408,13 +1032,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const sourceKey = rec.id.slice(0, plusIdx);
         const itemId = rec.id.slice(plusIdx + 1);
         if (sourceKey && itemId) {
-          let disableVertical = false;
-          try {
-            disableVertical = localStorage.getItem('disableDuanjuVertical') === 'true';
-          } catch {
-            // ignore
-          }
-          if (rec.isDuanju && !disableVertical && rec.source === 'cms') {
+          if (rec.isDuanju && !isDuanjuVerticalDisabled() && rec.source === 'cms') {
             navigate({
               name: 'duanju-play',
               sourceKey,
@@ -1538,7 +1156,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const favoriteKeys = useMemo(() => new Set(favorites.map((f) => f.key)), [favorites]);
 
   const toggleFavorite = useCallback(
-    async (item: Omit<FavoriteItem, 'addedAt'>) => {
+    async (item: FavoriteItemInput) => {
       const exists = favoriteKeys.has(item.key);
       if (exists) {
         await api.removeFavorite(item.key);

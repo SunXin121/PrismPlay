@@ -13,8 +13,8 @@ import {
   Square,
   XCircle,
 } from 'lucide-react';
-import { openUrl } from '@tauri-apps/plugin-opener';
 import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
+import { openExternalUrl } from '@/lib/tauri';
 import {
   CLOUD_TYPE_COLORS,
   CLOUD_TYPE_LABELS,
@@ -656,7 +656,7 @@ export const PansouPanel: React.FC<PansouPanelProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => void openUrl(link.url).catch(() => {})}
+                      onClick={() => void openExternalUrl(link.url)}
                       title="浏览器打开"
                       className="p-1.5 rounded-lg text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-white bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-700 transition-colors"
                     >

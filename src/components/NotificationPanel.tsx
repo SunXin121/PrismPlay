@@ -16,8 +16,9 @@ import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Drawer } from '@/components/Drawer';
 import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
 import { formatRelativeTime } from '@/lib/format';
+import { parseNotificationLink } from '@/lib/router';
 import { useApp } from '@/store/appStore';
-import type { NotificationRecord, SettingsSectionId } from '@/types';
+import type { NotificationRecord } from '@/types';
 
 interface NotificationPanelProps {
   open: boolean;
@@ -222,35 +223,10 @@ export const NotificationPanel: React.FC<NotificationPanelProps> = ({ open, onCl
       setItems((prev) => prev.map((x) => (x.id === item.id ? { ...x, isRead: true } : x)));
       await refreshUnreadNotifications();
     }
-    if (item.linkJson?.trim()) {
-      try {
-        const link = JSON.parse(item.linkJson) as {
-          route?: string;
-          tab?: string;
-          query?: string;
-        };
-        if (link.route === 'library') {
-          onClose();
-          navigate({
-            name: 'library',
-            tab: link.tab === 'history' ? 'history' : 'favorites',
-          });
-        } else if (link.route === 'settings') {
-          onClose();
-          navigate({
-            name: 'settings',
-            tab: (link.tab as SettingsSectionId) || 'general',
-          });
-        } else if (link.route === 'search' && link.query) {
-          onClose();
-          navigate({ name: 'search', query: link.query, tab: 'sources' });
-        } else if (link.route === 'downloads') {
-          onClose();
-          navigate({ name: 'downloads' });
-        }
-      } catch {
-        // ignore invalid linkJson
-      }
+    const targetRoute = parseNotificationLink(item.linkJson);
+    if (targetRoute) {
+      onClose();
+      navigate(targetRoute);
     }
   };
 

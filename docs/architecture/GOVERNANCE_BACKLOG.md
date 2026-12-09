@@ -42,11 +42,11 @@ Baseline: `5ca135c` (`main`, v1.1.0) — Frontend `pnpm build` OK, Rust `93/93` 
 - [x] Delete 22 verified zero-caller dead Tauri commands (plus orphaned service methods & models) in lockstep with `src/lib/api.ts`
 
 ### Batch 4: Frontend Strict Contracts, Platform Adapters & Settings SSoT (`F1`)
-- [ ] Enable `"noUnusedLocals": true` and `"noUnusedParameters": true` in `tsconfig.json`
-- [ ] Modularize `src/types/` by domain, align 29 optionality mismatches with Rust `models`, unify `QuarkPlayUrlItem` & `NetdiskQualityItem`, remove dead types, and tighten `| string` type-erasing unions
-- [ ] Create `src/lib/tauri.ts` (race-safe `subscribeTauriEvent` / `useTauriEvent`, window fullscreen, dialogs, external URL opener) and `src/lib/storageKeys.ts`; migrate all 11 direct `@tauri-apps/*` consumers and all direct `localStorage` callers
-- [ ] Create `src/lib/settingsDefaults.ts` (canonical `DEFAULT_SETTINGS` & `DEFAULT_HOME_MODULES`), transform `src/lib/localSettings.ts` into a bidirectional `AppSettings` <-> MoonTVPlus 47-key mapper, and wire `SystemSettingsSection.tsx` so local preference edits/imports/exports sync directly with `AppSettings`
-- [ ] Rename misnamed `src/lib/externalPlayers.ts` to `src/lib/episodeUtils.ts` (aligning subtitle priority rules with Rust `subtitle.rs`), adopt `getRouteSnapshotKey` in `router.ts` across all 6 snapshot pages, and sync startup WebView background color in Rust `lib.rs` with `built_in_theme`
+- [x] Enable `"noUnusedLocals": true` and `"noUnusedParameters": true` in `tsconfig.json`
+- [x] Modularize `src/types/` by domain (`settings`, `sources`, `netdisk`, `media`, `discover`, `live`, `download`, `system`, `router`), align non-optional Rust fields (`PlayRecord`, `FavoriteItem`, `MpvState`), unify `QuarkPlayUrlItem` & `NetdiskQualityItem`, remove dead types (`TvBoxBridgeProbeItem`, `TvBoxBridgeProbeResult`, `QuarkLinkCheckResult`, `GlobalKvEntry`, `ShaderApplyResponse`, `UpcomingFeatureId`), and eliminate `| string` type-erasing unions
+- [x] Create `src/lib/tauri.ts` (race-safe `subscribeTauriEvent` / `useTauriEvent`, window fullscreen, dialogs, external URL opener) and `src/lib/storageKeys.ts`; migrate all 11 direct `@tauri-apps/*` consumers and all direct `localStorage` callers
+- [x] Create `src/lib/settingsDefaults.ts` (canonical `DEFAULT_SETTINGS` & `DEFAULT_HOME_MODULES`), transform `src/lib/localSettings.ts` into a bidirectional `AppSettings` <-> MoonTVPlus 47-key mapper, and wire `SystemSettingsSection.tsx` so local preference edits/imports/exports sync directly with `AppSettings`
+- [x] Rename misnamed `src/lib/externalPlayers.ts` to `src/lib/episodeUtils.ts` (aligning all 13 subtitle priority formats & Chinese tags with Rust `subtitle.rs`), adopt `getRouteSnapshotKey` and `parseNotificationLink` in `router.ts` across all 6 snapshot pages + `NotificationPanel`, and sync startup WebView background color in Rust `lib.rs` with `built_in_theme`
 
 ### Batch 5: Frontend Store Decomposition & Canonical Domain Services (`F2`)
 - [ ] Decompose `src/store/appStore.tsx` (1,704 LOC) into isolated providers/contexts (`ToastContext`, `PlayerViewportContext`, `DownloadStoreContext`, ref-backed `SessionCache`, slim `AppContext`) eliminating the 56-component re-render blast radius on toast, `mpv:state`, `proxy:stats`, and `videoCutout` updates

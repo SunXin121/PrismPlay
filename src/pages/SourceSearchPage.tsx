@@ -30,6 +30,7 @@ import {
   isHierarchicalCategories,
   pickDefaultCategorySelection,
 } from '@/lib/categoryTree';
+import { getRouteSnapshotKey } from '@/lib/router';
 import { useApp } from '@/store/appStore';
 import type { CmsCategoryNode, CmsVideoItem, UnifiedSourceListItem } from '@/types';
 
@@ -88,7 +89,7 @@ export const SourceSearchPage: React.FC = () => {
     showToast,
   } = useApp();
 
-  const snapshotKey = 'source-search';
+  const snapshotKey = getRouteSnapshotKey({ name: 'source-search' });
   const restored =
     navigationAction === 'pop'
       ? getPageSnapshot<SourceSearchSnapshot>(snapshotKey)

@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { open as openFileDialog, save as saveFileDialog } from '@tauri-apps/plugin-dialog';
 import {
   CheckCircle2,
   CheckSquare,
@@ -22,6 +21,7 @@ import {
 import { BatchActionBar } from '@/components/BatchActionBar';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
+import { pickOpenFile, pickSaveFile } from '@/lib/tauri';
 import {
   buildMatchFileNames,
   cleanMediaTitle,
@@ -95,12 +95,11 @@ export const DanmakuPanel: React.FC<DanmakuPanelProps> = ({
     if (!isTauriRuntime()) return;
     setImportingXml(true);
     try {
-      const selected = await openFileDialog({
-        multiple: false,
+      const selected = await pickOpenFile({
         title: '导入本地 B站 / DanDanPlay XML 弹幕',
         filters: [{ name: 'XML 弹幕', extensions: ['xml'] }],
       });
-      if (typeof selected === 'string' && selected.trim()) {
+      if (selected) {
         const info = await api.danmakuImportXml({
           filePath: selected,
           applyToMpv: true,
@@ -124,7 +123,7 @@ export const DanmakuPanel: React.FC<DanmakuPanelProps> = ({
     try {
       const json = await api.danmakuExportFilters();
       await navigator.clipboard?.writeText(json).catch(() => {});
-      const outPath = await saveFileDialog({
+      const outPath = await pickSaveFile({
         title: '导出弹幕过滤规则',
         defaultPath: 'danmaku-filters.json',
         filters: [{ name: 'JSON', extensions: ['json'] }],

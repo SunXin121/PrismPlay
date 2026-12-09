@@ -19,6 +19,7 @@ import {
   isTauriRuntime,
 } from '@/lib/api';
 import { extractYear } from '@/lib/format';
+import { getRouteSnapshotKey } from '@/lib/router';
 import { useApp } from '@/store/appStore';
 import type {
   BangumiCalendarDay,
@@ -186,7 +187,7 @@ export const DiscoverPage: React.FC<DiscoverPageProps> = ({ category, initialVie
     savePageSnapshot,
   } = useApp();
 
-  const snapshotKey = `discover:${category}`;
+  const snapshotKey = getRouteSnapshotKey({ name: 'discover', category });
   const restored =
     navigationAction === 'pop' ? getPageSnapshot<DiscoverSnapshot>(snapshotKey) : undefined;
   const hasTmdb = Boolean(settings.tmdb.apiKey.trim());

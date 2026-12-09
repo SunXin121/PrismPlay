@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { listen } from '@tauri-apps/api/event';
 import {
   Activity,
   CheckCircle2,
@@ -45,7 +44,8 @@ import {
   pickBestDanmakuAnime,
   pickBestDanmakuEpisode,
 } from '@/lib/danmakuMatch';
-import { parseEpisodeProgressMap } from '@/lib/externalPlayers';
+import { parseEpisodeProgressMap } from '@/lib/episodeUtils';
+import { subscribeTauriEvent } from '@/lib/tauri';
 import {
   extractYear,
   formatBytes,
@@ -1365,25 +1365,24 @@ export const PlayPage: React.FC<PlayPageProps> = ({
 
   // Auto play next episode on mpv:eof
   useEffect(() => {
-    if (!isTauriRuntime()) return;
-    const promise = listen<{ sessionId?: string; episodeIndex?: number }>('mpv:eof', (e) => {
-      if (!settings.mpv.autoNextEpisode) return;
-      const sess = sessionRef.current;
-      if (!sess || sess.origin === 'live' || e.payload.sessionId !== sess.id) return;
-      const eps = getActiveEpisodes(sess, activeLineIdRef.current);
-      const nextIdx = (e.payload.episodeIndex ?? episodeIndexRef.current) + 1;
-      if (nextIdx < eps.length) {
-        showToast(`即将自动连播下一集（${nextIdx + 1}/${eps.length}）`, 'info');
-        void startEpisode(nextIdx, {
-          quality: isQuarkSession(sess) ? activeQualityRef.current || undefined : undefined,
-          startSec: 0,
-          lineId: activeLineIdRef.current,
-        });
+    return subscribeTauriEvent<{ sessionId?: string; episodeIndex?: number }>(
+      'mpv:eof',
+      (payload) => {
+        if (!settings.mpv.autoNextEpisode) return;
+        const sess = sessionRef.current;
+        if (!sess || sess.origin === 'live' || payload.sessionId !== sess.id) return;
+        const eps = getActiveEpisodes(sess, activeLineIdRef.current);
+        const nextIdx = (payload.episodeIndex ?? episodeIndexRef.current) + 1;
+        if (nextIdx < eps.length) {
+          showToast(`即将自动连播下一集（${nextIdx + 1}/${eps.length}）`, 'info');
+          void startEpisode(nextIdx, {
+            quality: isQuarkSession(sess) ? activeQualityRef.current || undefined : undefined,
+            startSec: 0,
+            lineId: activeLineIdRef.current,
+          });
+        }
       }
-    });
-    return () => {
-      promise.then((u) => u());
-    };
+    );
   }, [settings.mpv.autoNextEpisode, showToast, startEpisode]);
 
   const handleLoadExternalSub = useCallback(

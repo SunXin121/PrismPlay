@@ -16,7 +16,7 @@ import { DanmakuPanel } from '@/components/DanmakuPanel';
 import { EpisodeFilterSettings } from '@/components/EpisodeFilterSettings';
 import { PansouPanel } from '@/components/PansouPanel';
 import { SourceSwitchPanel } from '@/components/SourceSwitchPanel';
-import { isEpisodeHiddenByFilter } from '@/lib/externalPlayers';
+import { isEpisodeHiddenByFilter } from '@/lib/episodeUtils';
 import { formatBytes } from '@/lib/format';
 import { getActiveEpisodes } from '@/lib/session';
 import type {

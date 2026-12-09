@@ -120,11 +120,13 @@ export const AppearanceSettingsSection: React.FC<SettingsSectionProps> = ({ draf
       <div className={SETTINGS_CARD_CLS}>
         <h2 className="text-base font-bold">评分角标样式</h2>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          {[
-            { id: 'flag', label: '锦旗' },
-            { id: 'medal', label: '勋章' },
-            { id: 'default', label: '默认' },
-          ].map((opt) => {
+          {(
+            [
+              { id: 'flag', label: '锦旗' },
+              { id: 'medal', label: '勋章' },
+              { id: 'default', label: '默认' },
+            ] as const
+          ).map((opt) => {
             const active = (draft.home.rateBadgeStyle || 'flag') === opt.id;
             return (
               <button

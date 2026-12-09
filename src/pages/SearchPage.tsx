@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { listen } from '@tauri-apps/api/event';
 import {
   CheckCircle2,
   Clock,
@@ -42,6 +41,8 @@ import {
   extractQuarkLinkParts,
   looksLikeQuarkLink,
 } from '@/lib/format';
+import { getRouteSnapshotKey } from '@/lib/router';
+import { subscribeTauriEvent } from '@/lib/tauri';
 import {
   expandChineseVariants,
   normalizeMediaTitle,
@@ -134,8 +135,9 @@ export const SearchPage: React.FC<SearchPageProps> = ({
     showToast,
   } = useApp();
 
+  const snapshotKey = getRouteSnapshotKey({ name: 'search' });
   const restored =
-    navigationAction === 'pop' ? getPageSnapshot<SearchSnapshot>('search') : undefined;
+    navigationAction === 'pop' ? getPageSnapshot<SearchSnapshot>(snapshotKey) : undefined;
 
   const [input, setInput] = useState(restored?.input ?? initialQuery);
   const [submitted, setSubmitted] = useState(restored?.submitted ?? initialQuery);
@@ -202,7 +204,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({
 
   // Save snapshot for back/forward restoration
   useEffect(() => {
-    savePageSnapshot<SearchSnapshot>('search', {
+    savePageSnapshot<SearchSnapshot>(snapshotKey, {
       input,
       submitted,
       tab,
@@ -250,10 +252,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({
 
   // Subscribe to Tauri streaming `search:event`
   useEffect(() => {
-    if (!isTauriRuntime()) return;
-    let unlisten: (() => void) | null = null;
-    listen<SearchStreamEvent>('search:event', (ev) => {
-      const payload = ev.payload;
+    return subscribeTauriEvent<SearchStreamEvent>('search:event', (payload) => {
       if (!payload || payload.searchId !== activeSearchIdRef.current) return;
 
       if (payload.kind === 'started') {
@@ -341,12 +340,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({
           cancelled: payload.cancelled,
         }));
       }
-    }).then((u) => {
-      unlisten = u;
     });
-    return () => {
-      unlisten?.();
-    };
   }, []);
 
   // Compute OpenCC simplified/traditional variants for current query

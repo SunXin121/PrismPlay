@@ -1,6 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { getCurrentWindow } from '@tauri-apps/api/window';
-import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
 import {
   Activity,
   AlertTriangle,
@@ -34,7 +32,13 @@ import { CustomHeatmap } from '@/components/CustomHeatmap';
 import { DanmakuCanvas } from '@/components/DanmakuCanvas';
 import { LoadingStyle } from '@/components/LoadingStyle';
 import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
-import { getSubtitlePriority } from '@/lib/externalPlayers';
+import { getSubtitlePriority } from '@/lib/episodeUtils';
+import {
+  exitWindowFullscreen,
+  pickOpenFile,
+  subscribeWindowFullscreen,
+  toggleWindowFullscreen,
+} from '@/lib/tauri';
 import { formatDuration, formatSpeed } from '@/lib/format';
 import { useApp } from '@/store/appStore';
 import type {
@@ -374,15 +378,12 @@ export const EmbeddedPlayerOverlay: React.FC<EmbeddedPlayerOverlayProps> = ({
 
   // Sync Tauri window fullscreen state
   const toggleSystemFullscreen = useCallback(async () => {
-    if (!isTauriRuntime()) {
-      onToggleWebFullscreen();
-      return;
-    }
     try {
-      const win = getCurrentWindow();
-      const cur = await win.isFullscreen();
-      const next = !cur;
-      await win.setFullscreen(next);
+      const next = await toggleWindowFullscreen();
+      if (next === null) {
+        onToggleWebFullscreen();
+        return;
+      }
       onFullscreenChange(next);
       showOsd(next ? '已进入全屏' : '已退出全屏');
     } catch {
@@ -409,14 +410,7 @@ export const EmbeddedPlayerOverlay: React.FC<EmbeddedPlayerOverlayProps> = ({
         }
       }
       thumbCacheRef.current.clear();
-      if (isTauriRuntime()) {
-        void getCurrentWindow()
-          .isFullscreen()
-          .then((fs) => {
-            if (fs) return getCurrentWindow().setFullscreen(false);
-          })
-          .catch(() => {});
-      }
+      void exitWindowFullscreen();
     };
   }, []);
 
@@ -749,10 +743,7 @@ export const EmbeddedPlayerOverlay: React.FC<EmbeddedPlayerOverlayProps> = ({
           }
           if (isFullscreen && isTauriRuntime()) {
             e.preventDefault();
-            void getCurrentWindow()
-              .setFullscreen(false)
-              .then(() => onFullscreenChange(false))
-              .catch(() => {});
+            void exitWindowFullscreen().then(() => onFullscreenChange(false));
           } else if (isWebFullscreen) {
             e.preventDefault();
             onToggleWebFullscreen();
@@ -794,18 +785,7 @@ export const EmbeddedPlayerOverlay: React.FC<EmbeddedPlayerOverlayProps> = ({
 
   // Keep OS fullscreen state synchronized when toggled externally via WM/compositor hotkey
   useEffect(() => {
-    if (!isTauriRuntime()) return;
-    const win = getCurrentWindow();
-    const syncFs = () => {
-      void win
-        .isFullscreen()
-        .then((fs) => onFullscreenChange(fs))
-        .catch(() => {});
-    };
-    const unlistenPromise = win.onResized(syncFs);
-    return () => {
-      void unlistenPromise.then((u) => u());
-    };
+    return subscribeWindowFullscreen(onFullscreenChange);
   }, [onFullscreenChange]);
 
   // Progress bar pointer helpers
@@ -894,17 +874,29 @@ export const EmbeddedPlayerOverlay: React.FC<EmbeddedPlayerOverlayProps> = ({
     if (!isTauriRuntime() || !isCurrentMpv) return;
     setPickingLocalSub(true);
     try {
-      const selected = await openFileDialog({
-        multiple: false,
+      const selected = await pickOpenFile({
         title: '选择本地外挂字幕文件',
         filters: [
           {
             name: '字幕文件',
-            extensions: ['ass', 'ssa', 'srt', 'vtt', 'sup', 'pgs', 'ttml', 'dfxp', 'sbv', 'lrc', 'sub'],
+            extensions: [
+              'ass',
+              'ssa',
+              'srt',
+              'vtt',
+              'sup',
+              'pgs',
+              'ttml',
+              'dfxp',
+              'xml',
+              'sbv',
+              'lrc',
+              'sub',
+            ],
           },
         ],
       });
-      if (typeof selected === 'string' && selected.trim()) {
+      if (selected) {
         const res = await api.subtitlePrepareAndLoad(selected, true);
         showOsd(`已加载字幕: ${res.title}`);
         showToast(
