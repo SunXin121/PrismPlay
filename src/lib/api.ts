@@ -143,11 +143,13 @@ export function buildLocalStreamUrl(
   proxyPort: number,
   sessionId: string,
   episodeIndex: number,
-  quality?: string
+  quality?: string,
+  fileFid?: string | null
 ): string {
   if (!proxyPort) return '';
   const params = new URLSearchParams();
   if (quality?.trim()) params.set('quality', quality.trim());
+  if (fileFid?.trim()) params.set('fid', fileFid.trim());
   if (activeProxyAuthToken) params.set('auth', activeProxyAuthToken);
   const qs = params.toString();
   const base = `http://127.0.0.1:${proxyPort}/stream/${sessionId}/${episodeIndex}`;
@@ -277,8 +279,12 @@ export const api = {
     invoke<UnifiedPlaySession>('quark_get_session_unified', { sessionId }),
   quarkTransferShare: (shareUrl: string, passcode?: string, savePath?: string) =>
     invoke<QuarkTransferResult>('quark_transfer_share', { shareUrl, passcode, savePath }),
-  quarkGetEpisodeQualities: (sessionId: string, episodeIndex: number) =>
-    invoke<QuarkPlayUrlItem[]>('quark_get_episode_qualities', { sessionId, episodeIndex }),
+  quarkGetEpisodeQualities: (sessionId: string, episodeIndex: number, fileFid?: string) =>
+    invoke<QuarkPlayUrlItem[]>('quark_get_episode_qualities', {
+      sessionId,
+      episodeIndex,
+      fileFid,
+    }),
   quarkDownloadSubtitle: (sessionId: string, subtitleFid: string) =>
     invoke<string>('quark_download_subtitle', { sessionId, subtitleFid }),
 
@@ -286,6 +292,7 @@ export const api = {
   playQuarkEpisode: (params: {
     sessionId: string;
     episodeIndex: number;
+    fileFid?: string;
     quality?: string;
     startSec?: number;
     autoLoadSubtitles?: boolean;
@@ -705,15 +712,22 @@ export const api = {
   }) => invoke<UnifiedPlaySession>('netdisk_open_share', params),
   netdiskGetSession: (sessionId: string) =>
     invoke<UnifiedPlaySession>('netdisk_get_session', { sessionId }),
-  netdiskResolveEpisodeUrl: (sessionId: string, episodeIndex: number, quality?: string) =>
+  netdiskResolveEpisodeUrl: (
+    sessionId: string,
+    episodeIndex: number,
+    quality?: string,
+    fileFid?: string
+  ) =>
     invoke<NetdiskPlayUrlResult>('netdisk_resolve_episode_url', {
       sessionId,
       episodeIndex,
+      fileFid,
       quality,
     }),
   netdiskPlayEpisode: (params: {
     sessionId: string;
     episodeIndex: number;
+    fileFid?: string;
     quality?: string;
     startSec?: number;
     displayTitle?: string;
@@ -731,8 +745,22 @@ export const api = {
   pancheckStatus: (taskId: string) =>
     invoke<PancheckTaskStatus | null>('pancheck_status', { taskId }),
   pancheckCancel: (taskId: string) => invoke<boolean>('pancheck_cancel', { taskId }),
-  pancheckCheckOne: (url: string, password?: string, cloudType?: string, force = false) =>
-    invoke<PancheckLinkResult>('pancheck_check_one', { url, password, cloudType, force }),
+  pancheckCheckOne: (
+    url: string,
+    password?: string,
+    cloudType?: string,
+    force = false,
+    note?: string,
+    expectedEpisodes?: number
+  ) =>
+    invoke<PancheckLinkResult>('pancheck_check_one', {
+      url,
+      password,
+      cloudType,
+      force,
+      note,
+      expectedEpisodes,
+    }),
 
   // Phase 5: IPTV Live, EPG, Web Live & Short Dramas (T5.1 ~ T5.7)
   iptvListSources: () => invoke<IptvSourceRecord[]>('iptv_list_sources'),

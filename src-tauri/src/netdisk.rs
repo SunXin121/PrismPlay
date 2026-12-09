@@ -1,8 +1,8 @@
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
 use crate::filename::{
-    is_subtitle_file, is_video_file, match_subtitle_to_video, parse_video_filename,
-    VideoMatchCandidate,
+    format_share_vod_remarks, group_share_video_lines, is_subtitle_file, is_video_file,
+    match_subtitle_to_video, parse_video_filename, ShareVideoInput, VideoMatchCandidate,
 };
 use crate::media_util::{
     aes_128_cbc_decrypt, aes_128_cbc_encrypt, decode_base58_json, encode_base58_json, md5_hex,
@@ -347,11 +347,89 @@ fn make_unified_session(init: NetdiskSessionInit<'_>) -> UnifiedPlaySession {
         episodes,
         subtitles,
     } = init;
+    let default_name = provider_display_name(provider);
+    let share_inputs: Vec<ShareVideoInput> = episodes
+        .iter()
+        .map(|ep| ShareVideoInput {
+            name: ep.name.clone(),
+            folder_path: ep.folder_path.clone().unwrap_or_default(),
+            size: ep.size.unwrap_or(0),
+        })
+        .collect();
+    let grouping = group_share_video_lines(&share_inputs, default_name);
+    let vod_remarks = format_share_vod_remarks(&grouping);
+    let media_type = Some(
+        if grouping.unique_episode_count > 1 {
+            "tv"
+        } else {
+            "movie"
+        }
+        .to_string(),
+    );
+
+    let enriched_episodes: Vec<MediaEpisodeItem> = episodes
+        .into_iter()
+        .zip(grouping.enriched.iter())
+        .map(|(mut ep, en)| {
+            ep.season = ep.season.or(en.season);
+            if ep.episode.is_none() && en.episode.is_some() {
+                ep.episode = en.episode;
+                if let Some(num) = ep.episode {
+                    ep.display_title = if let Some(s) = ep.season {
+                        format!("S{s:02}E{num:02} · {}", ep.name)
+                    } else if ep.is_ova || en.is_ova {
+                        format!("SP{num:02} · {}", ep.name)
+                    } else {
+                        format!("第 {num} 集")
+                    };
+                }
+            }
+            ep.is_ova = ep.is_ova || en.is_ova;
+            if en.quality_tags.len() >= ep.quality_tags.len() {
+                ep.quality_tags = en.quality_tags.clone();
+            }
+            ep
+        })
+        .collect();
+
+    let lines: Vec<MediaPlayLine> = if grouping.lines.is_empty() {
+        vec![MediaPlayLine {
+            id: "default".to_string(),
+            name: default_name.to_string(),
+            source_key: Some(format!("netdisk:{provider}")),
+            episodes: enriched_episodes,
+            headers: None,
+            remarks: String::new(),
+        }]
+    } else {
+        grouping
+            .lines
+            .into_iter()
+            .map(|gl| MediaPlayLine {
+                id: gl.id,
+                name: gl.name,
+                source_key: Some(format!("netdisk:{provider}")),
+                episodes: gl
+                    .indices
+                    .into_iter()
+                    .filter_map(|idx| enriched_episodes.get(idx).cloned())
+                    .collect(),
+                headers: None,
+                remarks: gl.remarks,
+            })
+            .collect()
+    };
+
+    let active_line_id = lines
+        .first()
+        .map(|l| l.id.clone())
+        .unwrap_or_else(|| "default".to_string());
+
     UnifiedPlaySession {
         id: session_id,
         source_kind: format!("netdisk:{provider}"),
         source_key: format!("netdisk:{provider}"),
-        source_name: provider_display_name(provider).to_string(),
+        source_name: default_name.to_string(),
         origin: "vod".to_string(),
         title: title.clone(),
         poster: String::new(),
@@ -359,28 +437,33 @@ fn make_unified_session(init: NetdiskSessionInit<'_>) -> UnifiedPlaySession {
         year: String::new(),
         overview: String::new(),
         tmdb_id: None,
-        media_type: Some(if episodes.len() > 1 { "tv" } else { "movie" }.to_string()),
+        media_type,
         vote_average: 0.0,
         search_title: title,
-        vod_remarks: format!("{} 集", episodes.len()),
+        vod_remarks,
         is_anime: false,
         is_duanju: false,
         share_url: Some(share_url.to_string()),
         passcode: Some(passcode.to_string()),
         share_id: Some(share_id),
-        active_line_id: "default".to_string(),
-        lines: vec![MediaPlayLine {
-            id: "default".to_string(),
-            name: provider_display_name(provider).to_string(),
-            source_key: Some(format!("netdisk:{provider}")),
-            episodes,
-            headers: None,
-            remarks: String::new(),
-        }],
+        active_line_id,
+        lines,
         subtitles,
         headers: None,
         proxy_mode: "stream".to_string(),
     }
+}
+
+fn item_matches_fid(item: &Value, target_fid: &str) -> bool {
+    ["fid", "fileId", "contentId"].iter().any(|key| {
+        item.get(*key)
+            .and_then(|v| match v {
+                Value::String(s) => Some(s.as_str() == target_fid),
+                Value::Number(n) => Some(n.to_string() == target_fid),
+                _ => None,
+            })
+            .unwrap_or(false)
+    })
 }
 
 // ─── Unified NetDisk Manager (hosts all 7 providers) ─────────────────────────
@@ -533,13 +616,44 @@ impl NetDiskManager {
         settings: &AppSettings,
         session_id: &str,
         episode_index: usize,
+        file_fid: Option<&str>,
         quality: Option<&str>,
     ) -> AppResult<NetdiskPlayUrlResult> {
         if !session_id.starts_with("nd_") {
-            return self
-                .quark_adapter()
-                .resolve_episode_play_url(settings, session_id, episode_index, quality)
-                .await;
+            let (_, _, saved_fid) = self
+                .quark
+                .ensure_episode_saved_with_fid(session_id, episode_index, file_fid, &settings.quark)
+                .await?;
+            let urls = self
+                .quark
+                .get_or_refresh_play_urls(
+                    session_id,
+                    &saved_fid,
+                    &settings.quark.cookie,
+                    &settings.quark.play_mode,
+                    None,
+                )
+                .await?;
+            let picked = quality
+                .and_then(|q| urls.iter().find(|u| u.name == q))
+                .or_else(|| urls.first())
+                .ok_or_else(|| AppError::msg("未获取到夸克播放地址"))?;
+            return Ok(NetdiskPlayUrlResult {
+                provider: "quark".into(),
+                url: picked.url.clone(),
+                active_quality: picked.name.clone(),
+                qualities: urls
+                    .into_iter()
+                    .map(|q| NetdiskQualityItem {
+                        name: q.name,
+                        url: q.url,
+                        priority: q.priority,
+                    })
+                    .collect(),
+                headers: None,
+                saved_fid: Some(saved_fid),
+                use_stream_proxy: false,
+            });
         }
         let cached = match self.get_cached_session(session_id) {
             Some(c) => c,
@@ -549,10 +663,20 @@ impl NetDiskManager {
                     .ok_or_else(|| AppError::msg("恢复网盘会话失败"))?
             }
         };
-        let item = cached
-            .items
-            .get(episode_index)
-            .ok_or_else(|| AppError::msg(format!("分集索引越界: {episode_index}")))?;
+        let target_fid = file_fid.map(str::trim).filter(|s| !s.is_empty());
+        let item = if let Some(fid) = target_fid {
+            cached
+                .items
+                .iter()
+                .find(|it| item_matches_fid(it, fid))
+                .or_else(|| cached.items.get(episode_index))
+                .ok_or_else(|| AppError::msg(format!("分集索引越界: {episode_index}")))?
+        } else {
+            cached
+                .items
+                .get(episode_index)
+                .ok_or_else(|| AppError::msg(format!("分集索引越界: {episode_index}")))?
+        };
 
         match cached.provider.as_str() {
             "uc" => {

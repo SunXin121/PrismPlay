@@ -624,16 +624,38 @@ const EpisodeSelectorPanelInner: React.FC<EpisodeSelectorPanelProps> = ({
             <PansouPanel
               keyword={displayTitle}
               compact
-              mediaMeta={{
-                title: displayTitle,
-                poster: meta.poster,
-                backdrop: meta.backdrop,
-                year: meta.year,
-                overview: meta.overview,
-                tmdbId: meta.tmdbId,
-                mediaType: meta.mediaType,
-                voteAverage: meta.voteAverage,
-              }}
+              mediaMeta={(() => {
+                const savedPos =
+                  episodeProgress[String(episodeIndex)]?.positionSec ??
+                  meta.initialPositionSec ??
+                  0;
+                const effectivePos = currentTimePos >= 5 ? currentTimePos : savedPos;
+                const carryResume =
+                  session.origin !== 'live' && (effectivePos >= 5 || episodeIndex > 0);
+                return {
+                  title: displayTitle,
+                  poster: meta.poster,
+                  backdrop: meta.backdrop,
+                  year: meta.year,
+                  overview: meta.overview,
+                  tmdbId: meta.tmdbId,
+                  mediaType: meta.mediaType,
+                  voteAverage: meta.voteAverage,
+                  initialEpisodeIndex: carryResume ? episodeIndex : undefined,
+                  initialEpisodeNumber: carryResume ? (currentEp?.episode ?? null) : undefined,
+                  initialSeasonNumber: carryResume ? (currentEp?.season ?? null) : undefined,
+                  initialPositionSec:
+                    carryResume && effectivePos >= 5 ? effectivePos : undefined,
+                  initialDurationSec: carryResume
+                    ? (episodeProgress[String(episodeIndex)]?.durationSec ??
+                      meta.initialDurationSec)
+                    : undefined,
+                  inheritedProgressJson:
+                    session.origin !== 'live' && Object.keys(episodeProgress).length > 0
+                      ? JSON.stringify(episodeProgress)
+                      : meta.inheritedProgressJson,
+                };
+              })()}
             />
           </div>
         </div>

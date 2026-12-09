@@ -214,6 +214,7 @@ pub struct ByteRange {
 #[derive(Debug, Clone, Deserialize)]
 pub struct StreamQuery {
     pub quality: Option<String>,
+    pub fid: Option<String>,
 }
 
 struct ByteLru {
@@ -753,9 +754,22 @@ impl LocalProxyServer {
     }
 
     pub fn stream_url(&self, session_id: &str, episode_index: usize, quality: Option<&str>) -> String {
+        self.stream_url_with_fid(session_id, episode_index, quality, None)
+    }
+
+    pub fn stream_url_with_fid(
+        &self,
+        session_id: &str,
+        episode_index: usize,
+        quality: Option<&str>,
+        file_fid: Option<&str>,
+    ) -> String {
         let mut ser = url::form_urlencoded::Serializer::new(String::new());
         if let Some(q) = quality.filter(|s| !s.trim().is_empty()) {
             ser.append_pair("quality", q);
+        }
+        if let Some(fid) = file_fid.filter(|s| !s.trim().is_empty()) {
+            ser.append_pair("fid", fid);
         }
         ser.append_pair("auth", &self.state.auth_token);
         format!(
@@ -961,9 +975,9 @@ async fn handle_stream_inner(
         return Err((StatusCode::BAD_REQUEST, "夸克网盘未配置或未启用".into()));
     }
 
-    let (file, saved_fid) = state
+    let (_, file, saved_fid) = state
         .quark
-        .ensure_episode_saved(&session_id, episode_index, &quark_cfg)
+        .ensure_episode_saved_with_fid(&session_id, episode_index, query.fid.as_deref(), &quark_cfg)
         .await
         .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
 

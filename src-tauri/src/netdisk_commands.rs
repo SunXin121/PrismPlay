@@ -60,20 +60,29 @@ pub async fn netdisk_resolve_episode_url(
     state: State<'_, AppState>,
     session_id: String,
     episode_index: usize,
+    file_fid: Option<String>,
     quality: Option<String>,
 ) -> AppResult<NetdiskPlayUrlResult> {
     let settings = state.db.load_settings()?;
     state
         .netdisk
-        .resolve_episode_play(&settings, &session_id, episode_index, quality.as_deref())
+        .resolve_episode_play(
+            &settings,
+            &session_id,
+            episode_index,
+            file_fid.as_deref(),
+            quality.as_deref(),
+        )
         .await
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn netdisk_play_episode(
     state: State<'_, AppState>,
     session_id: String,
     episode_index: usize,
+    file_fid: Option<String>,
     quality: Option<String>,
     start_sec: Option<f64>,
     display_title: Option<String>,
@@ -81,7 +90,13 @@ pub async fn netdisk_play_episode(
     let settings = state.db.load_settings()?;
     let resolved = state
         .netdisk
-        .resolve_episode_play(&settings, &session_id, episode_index, quality.as_deref())
+        .resolve_episode_play(
+            &settings,
+            &session_id,
+            episode_index,
+            file_fid.as_deref(),
+            quality.as_deref(),
+        )
         .await?;
 
     let title = display_title
@@ -192,14 +207,18 @@ pub async fn pancheck_check_one(
     password: Option<String>,
     cloud_type: Option<String>,
     force: Option<bool>,
+    note: Option<String>,
+    expected_episodes: Option<u32>,
 ) -> AppResult<PancheckLinkResult> {
     Ok(state
         .pancheck
-        .check_single(
+        .check_single_with_meta(
             &url,
             password.as_deref().unwrap_or(""),
             cloud_type.as_deref(),
             force.unwrap_or(false),
+            note.as_deref(),
+            expected_episodes,
         )
         .await)
 }

@@ -33,7 +33,11 @@ export async function resolveEpisodePlayTarget(params: {
 
   // 1. Quark share episodes
   if (isQuarkSession(session)) {
-    const quals = await api.quarkGetEpisodeQualities(session.id, episodeIndex);
+    const quals = await api.quarkGetEpisodeQualities(
+      session.id,
+      episodeIndex,
+      episode.rawFid ?? undefined
+    );
     const best = quals[0];
     if (!best?.url) {
       throw new Error('无夸克直链');
@@ -51,7 +55,12 @@ export async function resolveEpisodePlayTarget(params: {
 
   // 2. Multi-netdisk share episodes (UC / Baidu / Tianyi / 123 / CMCC / 115)
   if (session.sourceKind.startsWith('netdisk:') || session.id.startsWith('nd_')) {
-    const res = await api.netdiskResolveEpisodeUrl(session.id, episodeIndex);
+    const res = await api.netdiskResolveEpisodeUrl(
+      session.id,
+      episodeIndex,
+      undefined,
+      episode.rawFid ?? undefined
+    );
     const url = res.url?.trim() || '';
     if (!url) {
       throw new Error('未返回网盘播放直链');

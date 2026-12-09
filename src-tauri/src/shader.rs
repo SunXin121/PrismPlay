@@ -2,10 +2,12 @@ use crate::error::{AppError, AppResult};
 use crate::models::ShaderPresetInfo;
 use std::path::{Path, PathBuf};
 
-/// Lightweight, self-contained mpv user-shader passes implementing Anime4K-style
-/// highlight clamping, line darkening/thinning, adaptive denoising/deblurring,
-/// and edge-directed sharpening/upscaling. Users may also place official Anime4K
-/// v4 `.glsl` files of the same filename into the shader directory to override them.
+/// Self-contained multi-pass mpv GLSL user-shaders implementing Anime4K-style
+/// highlight clamping, Sobel gradient-guided edge deblurring/push, bilateral
+/// mosquito-noise restoration, 12-tap directional edge-adaptive Lanczos2
+/// super-resolution (EASU), analytical ring-free RCAS detail recovery, and
+/// outer-ring dehaloing. Users may also place official Anime4K v4 `.glsl` files
+/// of the same filename into the shader directory to override them.
 const GLSL_CLAMP_HIGHLIGHTS: &str = r#"// PrismPlay Anime4K-compatible Clamp Highlights pass
 //!DESC Anime4K-Clamp-Highlights
 //!HOOK MAIN
@@ -13,7 +15,7 @@ const GLSL_CLAMP_HIGHLIGHTS: &str = r#"// PrismPlay Anime4K-compatible Clamp Hig
 //!SAVE CLAMP_STATS
 
 vec4 hook() {
-    vec3 c = HOOKED_texOff(0).rgb;
+    vec3 c = HOOKED_texOff(vec2(0.0, 0.0)).rgb;
     float mx = max(max(c.r, c.g), c.b);
     return vec4(c, mx);
 }
@@ -24,55 +26,115 @@ vec4 hook() {
 //!BIND CLAMP_STATS
 
 vec4 hook() {
-    vec4 center = HOOKED_texOff(0);
-    vec3 n0 = CLAMP_STATS_texOff(vec2(-1.0, 0.0)).rgb;
-    vec3 n1 = CLAMP_STATS_texOff(vec2( 1.0, 0.0)).rgb;
-    vec3 n2 = CLAMP_STATS_texOff(vec2( 0.0,-1.0)).rgb;
-    vec3 n3 = CLAMP_STATS_texOff(vec2( 0.0, 1.0)).rgb;
-    vec3 hi = max(max(n0, n1), max(n2, n3)) * 1.12;
-    vec3 lo = min(min(n0, n1), min(n2, n3)) * 0.88;
+    vec4 center = HOOKED_texOff(vec2(0.0, 0.0));
+    vec3 n0 = CLAMP_STATS_texOff(vec2(-1.0,  0.0)).rgb;
+    vec3 n1 = CLAMP_STATS_texOff(vec2( 1.0,  0.0)).rgb;
+    vec3 n2 = CLAMP_STATS_texOff(vec2( 0.0, -1.0)).rgb;
+    vec3 n3 = CLAMP_STATS_texOff(vec2( 0.0,  1.0)).rgb;
+    vec3 d0 = CLAMP_STATS_texOff(vec2(-1.0, -1.0)).rgb;
+    vec3 d1 = CLAMP_STATS_texOff(vec2( 1.0, -1.0)).rgb;
+    vec3 d2 = CLAMP_STATS_texOff(vec2(-1.0,  1.0)).rgb;
+    vec3 d3 = CLAMP_STATS_texOff(vec2( 1.0,  1.0)).rgb;
+    vec3 hi = max(max(max(n0, n1), max(n2, n3)), max(max(d0, d1), max(d2, d3))) * 1.06;
+    vec3 lo = min(min(min(n0, n1), min(n2, n3)), min(min(d0, d1), min(d2, d3))) * 0.94;
     return vec4(clamp(center.rgb, min(center.rgb, lo), max(lo, min(center.rgb, hi))), center.a);
 }
 "#;
 
-const GLSL_RESTORE_LIGHT: &str = r#"// PrismPlay Anime4K-compatible Adaptive Restore (Fast/Light)
+const GLSL_RESTORE_LIGHT: &str = r#"// PrismPlay Anime4K-compatible Adaptive Restore + Analytical RCAS (Fast/Light)
 //!DESC Anime4K-Restore-M
 //!HOOK MAIN
 //!BIND HOOKED
 
-float luma(vec3 c) {
-    return dot(c, vec3(0.299, 0.587, 0.114));
-}
-
-vec4 hook() {
-    vec4 c = HOOKED_texOff(0);
-    vec3 n = HOOKED_texOff(vec2( 0.0, -1.0)).rgb;
-    vec3 s = HOOKED_texOff(vec2( 0.0,  1.0)).rgb;
-    vec3 e = HOOKED_texOff(vec2( 1.0,  0.0)).rgb;
-    vec3 w = HOOKED_texOff(vec2(-1.0,  0.0)).rgb;
-    vec3 avg = (n + s + e + w) * 0.25;
-    float grad = abs(luma(n) - luma(s)) + abs(luma(e) - luma(w));
-    // Smooth mild compression noise on flat areas, gently crisp edges
-    float denoiseWeight = smoothstep(0.06, 0.01, grad) * 0.28;
-    float sharpWeight = smoothstep(0.04, 0.22, grad) * 0.24;
-    vec3 denoised = mix(c.rgb, avg, denoiseWeight);
-    vec3 detail = denoised - avg;
-    vec3 outRgb = clamp(denoised + detail * sharpWeight, 0.0, 1.0);
-    return vec4(outRgb, c.a);
-}
-"#;
-
-const GLSL_RESTORE_STRONG: &str = r#"// PrismPlay Anime4K-compatible Restore + Deblur (Mode A / Mode B)
-//!DESC Anime4K-Restore-CNN-VL
-//!HOOK MAIN
-//!BIND HOOKED
-
-float luma(vec3 c) {
+float a4k_luma(vec3 c) {
     return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 vec4 hook() {
-    vec4 c = HOOKED_texOff(0);
+    vec4 c = HOOKED_texOff(vec2(0.0, 0.0));
+    vec3 n = HOOKED_texOff(vec2( 0.0, -1.0)).rgb;
+    vec3 s = HOOKED_texOff(vec2( 0.0,  1.0)).rgb;
+    vec3 e = HOOKED_texOff(vec2( 1.0,  0.0)).rgb;
+    vec3 w = HOOKED_texOff(vec2(-1.0,  0.0)).rgb;
+    vec3 nw = HOOKED_texOff(vec2(-1.0, -1.0)).rgb;
+    vec3 ne = HOOKED_texOff(vec2( 1.0, -1.0)).rgb;
+    vec3 sw = HOOKED_texOff(vec2(-1.0,  1.0)).rgb;
+    vec3 se = HOOKED_texOff(vec2( 1.0,  1.0)).rgb;
+
+    float lc = a4k_luma(c.rgb);
+    float ln = a4k_luma(n);
+    float ls = a4k_luma(s);
+    float le = a4k_luma(e);
+    float lw = a4k_luma(w);
+
+    float gx = (a4k_luma(ne) + 2.0 * le + a4k_luma(se)) - (a4k_luma(nw) + 2.0 * lw + a4k_luma(sw));
+    float gy = (a4k_luma(sw) + 2.0 * ls + a4k_luma(se)) - (a4k_luma(nw) + 2.0 * ln + a4k_luma(ne));
+    float edge = clamp(sqrt(gx * gx + gy * gy), 0.0, 1.0);
+
+    // Bilateral mosquito-noise smoothing strictly on flat compression macroblocks
+    float wn = exp(-abs(ln - lc) * 28.0);
+    float ws = exp(-abs(ls - lc) * 28.0);
+    float we = exp(-abs(le - lc) * 28.0);
+    float ww = exp(-abs(lw - lc) * 28.0);
+    vec3 bilateral = (c.rgb + n * wn + s * ws + e * we + w * ww) / (1.0 + wn + ws + we + ww);
+    float denoiseAmt = smoothstep(0.035, 0.008, edge) * 0.22;
+    vec3 base = mix(c.rgb, bilateral, denoiseAmt);
+
+    // Analytical Robust Contrast-Adaptive Sharpening (RCAS) — mathematically ring-free
+    vec3 mn4 = min(min(n, s), min(e, w));
+    vec3 mx4 = max(max(n, s), max(e, w));
+    vec3 mnAll = min(mn4, base);
+    vec3 mxAll = max(mx4, base);
+
+    vec3 hitMin = mnAll / max(4.0 * mxAll, vec3(1e-4));
+    vec3 hitMax = (1.0 - mxAll) / max(4.0 * (1.0 - mnAll), vec3(1e-4));
+    vec3 lobe = max(-min(hitMin, hitMax), vec3(-0.19));
+    float edgeGate = smoothstep(0.012, 0.09, edge);
+    vec3 wSharp = lobe * (0.45 + 0.55 * edgeGate);
+
+    vec3 rcas = (wSharp * (n + s + e + w) + base) / max(1.0 + 4.0 * wSharp, vec3(0.25));
+    return vec4(clamp(rcas, 0.0, 1.0), c.a);
+}
+"#;
+
+const GLSL_RESTORE_STRONG: &str = r#"// PrismPlay Anime4K-compatible Gradient-Guided Deblur + Restore (Mode A / Mode A+A)
+//!DESC Anime4K-Restore-LumaGrad
+//!HOOK MAIN
+//!BIND HOOKED
+//!SAVE A4K_GRAD
+
+float a4k_luma(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+vec4 hook() {
+    float tl = a4k_luma(HOOKED_texOff(vec2(-1.0, -1.0)).rgb);
+    float tc = a4k_luma(HOOKED_texOff(vec2( 0.0, -1.0)).rgb);
+    float tr = a4k_luma(HOOKED_texOff(vec2( 1.0, -1.0)).rgb);
+    float ml = a4k_luma(HOOKED_texOff(vec2(-1.0,  0.0)).rgb);
+    float mc = a4k_luma(HOOKED_texOff(vec2( 0.0,  0.0)).rgb);
+    float mr = a4k_luma(HOOKED_texOff(vec2( 1.0,  0.0)).rgb);
+    float bl = a4k_luma(HOOKED_texOff(vec2(-1.0,  1.0)).rgb);
+    float bc = a4k_luma(HOOKED_texOff(vec2( 0.0,  1.0)).rgb);
+    float br = a4k_luma(HOOKED_texOff(vec2( 1.0,  1.0)).rgb);
+
+    float gx = (tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl);
+    float gy = (bl + 2.0 * bc + br) - (tl + 2.0 * tc + tr);
+    float mag = sqrt(gx * gx + gy * gy);
+    return vec4(gx, gy, mag, mc);
+}
+
+//!DESC Anime4K-Restore-CNN-VL
+//!HOOK MAIN
+//!BIND HOOKED
+//!BIND A4K_GRAD
+
+vec4 hook() {
+    vec4 c = HOOKED_texOff(vec2(0.0, 0.0));
+    vec4 g0 = A4K_GRAD_texOff(vec2(0.0, 0.0));
+    float mag = g0.z;
+    float lc = g0.w;
+
     vec3 tl = HOOKED_texOff(vec2(-1.0, -1.0)).rgb;
     vec3 tc = HOOKED_texOff(vec2( 0.0, -1.0)).rgb;
     vec3 tr = HOOKED_texOff(vec2( 1.0, -1.0)).rgb;
@@ -82,92 +144,293 @@ vec4 hook() {
     vec3 bc = HOOKED_texOff(vec2( 0.0,  1.0)).rgb;
     vec3 br = HOOKED_texOff(vec2( 1.0,  1.0)).rgb;
 
-    vec3 blur = (tl + tr + bl + br) * 0.0625 + (tc + ml + mr + bc) * 0.125 + c.rgb * 0.25;
-    float gx = luma(tr + 2.0 * mr + br) - luma(tl + 2.0 * ml + bl);
-    float gy = luma(bl + 2.0 * bc + br) - luma(tl + 2.0 * tc + tr);
-    float edge = clamp(sqrt(gx * gx + gy * gy), 0.0, 1.0);
+    // 1. Bilateral H.264/HEVC block & mosquito denoise in low-gradient zones
+    float ltc = A4K_GRAD_texOff(vec2( 0.0, -1.0)).w;
+    float lbc = A4K_GRAD_texOff(vec2( 0.0,  1.0)).w;
+    float lml = A4K_GRAD_texOff(vec2(-1.0,  0.0)).w;
+    float lmr = A4K_GRAD_texOff(vec2( 1.0,  0.0)).w;
+    float wtc = exp(-abs(ltc - lc) * 24.0);
+    float wbc = exp(-abs(lbc - lc) * 24.0);
+    float wml = exp(-abs(lml - lc) * 24.0);
+    float wmr = exp(-abs(lmr - lc) * 24.0);
+    vec3 denoised = (c.rgb + tc * wtc + bc * wbc + ml * wml + mr * wmr)
+        / (1.0 + wtc + wbc + wml + wmr);
+    vec3 base = mix(c.rgb, denoised, smoothstep(0.055, 0.012, mag) * 0.36);
 
-    vec3 minN = min(min(min(tc, bc), min(ml, mr)), c.rgb);
-    vec3 maxN = max(max(max(tc, bc), max(ml, mr)), c.rgb);
+    // 2. Anime4K directional gradient push — thins blurry broadcast/upscaled edge ramps
+    vec2 dir = g0.xy / max(mag, 1e-4);
+    vec3 cPlus = HOOKED_tex(HOOKED_pos + dir * HOOKED_pt).rgb;
+    vec3 cMinus = HOOKED_tex(HOOKED_pos - dir * HOOKED_pt).rgb;
+    vec4 gPlus = A4K_GRAD_tex(A4K_GRAD_pos + dir * A4K_GRAD_pt);
+    vec4 gMinus = A4K_GRAD_tex(A4K_GRAD_pos - dir * A4K_GRAD_pt);
 
-    // Bilateral-like denoise in low-gradient regions + anti-ringing unsharp mask on edges
-    vec3 base = mix(c.rgb, blur, smoothstep(0.08, 0.015, edge) * 0.35);
-    vec3 sharpened = base + (base - blur) * (0.28 + edge * 0.55);
-    vec3 clamped = clamp(sharpened, minN - 0.04, maxN + 0.04);
-    return vec4(clamp(clamped, 0.0, 1.0), c.a);
+    // Push sample toward whichever side of the transition ramp has the stronger edge plateau
+    float pushStrength = smoothstep(0.035, 0.28, mag) * 0.42;
+    vec3 pushed = base;
+    if (gPlus.z < mag && gMinus.z > gPlus.z) {
+        pushed = mix(base, cPlus, pushStrength * clamp((gMinus.z - gPlus.z) / max(mag, 1e-3), 0.0, 1.0));
+    } else if (gMinus.z < mag && gPlus.z > gMinus.z) {
+        pushed = mix(base, cMinus, pushStrength * clamp((gPlus.z - gMinus.z) / max(mag, 1e-3), 0.0, 1.0));
+    }
+    // Curvature shock term pulls blurred mid-ramp pixels toward the nearer extremum without overshoot
+    float lap = (gPlus.w + gMinus.w) - 2.0 * lc;
+    vec3 targetSide = lap < 0.0 ? cPlus : cMinus;
+    pushed = mix(pushed, targetSide, clamp(abs(lap) * 1.35, 0.0, 0.34) * smoothstep(0.04, 0.24, mag));
+
+    // 3. Anti-ringing unsharp detail recovery bounded strictly within 3x3 neighborhood
+    vec3 minN = min(min(min(tc, bc), min(ml, mr)), min(min(tl, tr), min(bl, br)));
+    vec3 maxN = max(max(max(tc, bc), max(ml, mr)), max(max(tl, tr), max(bl, br)));
+    vec3 gauss = (tl + tr + bl + br) * 0.0625 + (tc + ml + mr + bc) * 0.125 + pushed * 0.25;
+    vec3 sharp = pushed + (pushed - gauss) * (0.45 + smoothstep(0.03, 0.30, mag) * 0.75);
+    vec3 bounded = clamp(sharp, min(minN, base), max(maxN, base));
+    return vec4(clamp(bounded, 0.0, 1.0), c.a);
 }
 "#;
 
-const GLSL_THIN_DARKEN: &str = r#"// PrismPlay Anime4K-compatible Line Darkening & Edge Refinement
+const GLSL_THIN_DARKEN: &str = r#"// PrismPlay Anime4K-compatible Orientation-Aware Line & Contour Refinement
 //!DESC Anime4K-Darken-Thin
 //!HOOK MAIN
 //!BIND HOOKED
 
-float luma(vec3 c) {
+float a4k_luma(vec3 c) {
     return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 vec4 hook() {
-    vec4 c = HOOKED_texOff(0);
-    float lc = luma(c.rgb);
-    float ln = luma(HOOKED_texOff(vec2( 0.0, -1.0)).rgb);
-    float ls = luma(HOOKED_texOff(vec2( 0.0,  1.0)).rgb);
-    float le = luma(HOOKED_texOff(vec2( 1.0,  0.0)).rgb);
-    float lw = luma(HOOKED_texOff(vec2(-1.0,  0.0)).rgb);
-    float avgL = (ln + ls + le + lw) * 0.25;
-    // Detect dark line valleys (typical anime ink strokes)
-    float valley = clamp(avgL - lc, 0.0, 1.0);
-    float factor = 1.0 - smoothstep(0.02, 0.18, valley) * 0.18;
-    return vec4(clamp(c.rgb * factor, 0.0, 1.0), c.a);
+    vec4 c = HOOKED_texOff(vec2(0.0, 0.0));
+    vec3 n = HOOKED_texOff(vec2( 0.0, -1.0)).rgb;
+    vec3 s = HOOKED_texOff(vec2( 0.0,  1.0)).rgb;
+    vec3 e = HOOKED_texOff(vec2( 1.0,  0.0)).rgb;
+    vec3 w = HOOKED_texOff(vec2(-1.0,  0.0)).rgb;
+    vec3 nw = HOOKED_texOff(vec2(-1.0, -1.0)).rgb;
+    vec3 ne = HOOKED_texOff(vec2( 1.0, -1.0)).rgb;
+    vec3 sw = HOOKED_texOff(vec2(-1.0,  1.0)).rgb;
+    vec3 se = HOOKED_texOff(vec2( 1.0,  1.0)).rgb;
+
+    float lc = a4k_luma(c.rgb);
+    float o0 = (a4k_luma(n) + a4k_luma(s)) * 0.5;
+    float o1 = (a4k_luma(e) + a4k_luma(w)) * 0.5;
+    float o2 = (a4k_luma(nw) + a4k_luma(se)) * 0.5;
+    float o3 = (a4k_luma(ne) + a4k_luma(sw)) * 0.5;
+
+    // Strongest orthogonal background contrast across 0/45/90/135 deg stroke normals
+    float maxOrtho = max(max(o0, o1), max(o2, o3));
+    float minOrtho = min(min(o0, o1), min(o2, o3));
+
+    // Crisp dark ink/text strokes and bright caption/logo ridges symmetrically
+    float valley = clamp(maxOrtho - lc, 0.0, 1.0);
+    float ridge = clamp(lc - minOrtho, 0.0, 1.0);
+    float darken = 1.0 - smoothstep(0.025, 0.22, valley) * 0.22;
+    float brighten = smoothstep(0.035, 0.26, ridge) * 0.12;
+    vec3 refined = c.rgb * darken + vec3(brighten) * c.rgb;
+    return vec4(clamp(refined, 0.0, 1.0), c.a);
 }
 "#;
 
-const GLSL_UPSCALE_TEMPLATE: &str = r#"// PrismPlay Anime4K-compatible Edge-Directed CAS Upscaler ({SCALE}x)
+const GLSL_UPSCALE_TEMPLATE: &str = r#"// PrismPlay Anime4K-compatible 12-Tap Edge-Adaptive Directional Super-Resolution ({SCALE}x)
 //!DESC Anime4K-Upscale-x{SCALE_TAG}
 //!HOOK MAIN
 //!BIND HOOKED
 //!WIDTH HOOKED.w {SCALE} *
 //!HEIGHT HOOKED.h {SCALE} *
-//!WHEN OUTPUT.w HOOKED.w / 1.1 > OUTPUT.h HOOKED.h / 1.1 > +
+//!WHEN HOOKED.w {SCALE} * 7681 < HOOKED.h {SCALE} * 7681 < * HOOKED.w HOOKED.h * 8300000 < *
+
+float a4k_luma(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+// Fast polynomial windowed Lanczos2 lobe (FSR EASU approximation, 0 division overhead)
+float easu_weight(vec2 d, vec2 dir, vec2 len2, float lob, float clp) {
+    vec2 v;
+    v.x = (d.x * dir.x + d.y * dir.y) * len2.x;
+    v.y = (d.y * dir.x - d.x * dir.y) * len2.y;
+    float d2 = min(dot(v, v), clp);
+    float wB = 0.4 * d2 - 1.0;
+    float wA = lob * d2 - 1.0;
+    wB *= wB;
+    wA *= wA;
+    wB = 1.5625 * wB - 0.5625;
+    return wB * wA;
+}
+
+void easu_dir(inout vec2 dir, inout float len, float w, float lA, float lB, float lC, float lD, float lE) {
+    float lenX = max(abs(lD - lB), abs(lC - lD));
+    float dirX = lD - lB;
+    dir.x += dirX * w;
+    lenX = clamp(abs(dirX) / max(lenX, 1e-5), 0.0, 1.0);
+    lenX *= lenX;
+    len += lenX * w;
+
+    float lenY = max(abs(lE - lA), abs(lC - lE));
+    float dirY = lE - lA;
+    dir.y += dirY * w;
+    lenY = clamp(abs(dirY) / max(lenY, 1e-5), 0.0, 1.0);
+    lenY *= lenY;
+    len += lenY * w;
+}
 
 vec4 hook() {
-    vec2 pos = HOOKED_pos;
-    vec4 e = HOOKED_tex(pos);
-    vec3 b = HOOKED_tex(pos + vec2( 0.0, -HOOKED_pt.y)).rgb;
-    vec3 d = HOOKED_tex(pos + vec2(-HOOKED_pt.x,  0.0)).rgb;
-    vec3 f = HOOKED_tex(pos + vec2( HOOKED_pt.x,  0.0)).rgb;
-    vec3 h = HOOKED_tex(pos + vec2( 0.0,  HOOKED_pt.y)).rgb;
+    // Map subpixel output coordinate onto exact integer source texel centers (bypasses hardware bilinear blur)
+    vec2 fp = HOOKED_pos * HOOKED_size - vec2(0.5);
+    vec2 baseFloor = floor(fp);
+    vec2 pp = fp - baseFloor;
+    vec2 tc = (baseFloor + vec2(0.5)) * HOOKED_pt;
+    vec2 pt = HOOKED_pt;
 
-    vec3 mn = min(min(min(d, e.rgb), min(f, b)), h);
-    vec3 mx = max(max(max(d, e.rgb), max(f, b)), h);
+    // 12-tap cross neighborhood around the 2x2 interpolation cell (f, g, j, k)
+    //        [b] [c]
+    //    [e] [f] [g] [h]
+    //    [i] [j] [k] [l]
+    //        [n] [o]
+    vec3 b = HOOKED_tex(tc + vec2( 0.0, -1.0) * pt).rgb;
+    vec3 c = HOOKED_tex(tc + vec2( 1.0, -1.0) * pt).rgb;
+    vec3 e = HOOKED_tex(tc + vec2(-1.0,  0.0) * pt).rgb;
+    vec4 f4 = HOOKED_tex(tc);
+    vec3 f = f4.rgb;
+    vec3 g = HOOKED_tex(tc + vec2( 1.0,  0.0) * pt).rgb;
+    vec3 h = HOOKED_tex(tc + vec2( 2.0,  0.0) * pt).rgb;
+    vec3 i = HOOKED_tex(tc + vec2(-1.0,  1.0) * pt).rgb;
+    vec3 j = HOOKED_tex(tc + vec2( 0.0,  1.0) * pt).rgb;
+    vec3 k = HOOKED_tex(tc + vec2( 1.0,  1.0) * pt).rgb;
+    vec3 l = HOOKED_tex(tc + vec2( 2.0,  1.0) * pt).rgb;
+    vec3 n = HOOKED_tex(tc + vec2( 0.0,  2.0) * pt).rgb;
+    vec3 o = HOOKED_tex(tc + vec2( 1.0,  2.0) * pt).rgb;
 
-    // Contrast Adaptive Sharpening (AMD CAS style weight adapted for anime edges)
-    vec3 rcpM = 1.0 / max(mx, vec3(1e-5));
-    vec3 amp = clamp(min(mn, 1.0 - mx) * rcpM, 0.0, 1.0);
-    amp = sqrt(amp);
-    vec3 w = amp * {SHARP_GAIN};
-    vec3 outRgb = (b * w + d * w + f * w + h * w + e.rgb) / (1.0 + 4.0 * w);
-    return vec4(clamp(outRgb, 0.0, 1.0), e.a);
+    float lb = a4k_luma(b);
+    float lc = a4k_luma(c);
+    float le = a4k_luma(e);
+    float lf = a4k_luma(f);
+    float lg = a4k_luma(g);
+    float lh = a4k_luma(h);
+    float li = a4k_luma(i);
+    float lj = a4k_luma(j);
+    float lk = a4k_luma(k);
+    float ll = a4k_luma(l);
+    float ln = a4k_luma(n);
+    float lo = a4k_luma(o);
+
+    // Accumulate subpixel-weighted directional edge gradient & anisotropy across the 2x2 cell
+    vec2 dir = vec2(0.0);
+    float len = 0.0;
+    easu_dir(dir, len, (1.0 - pp.x) * (1.0 - pp.y), lb, le, lg, lf, lj);
+    easu_dir(dir, len, pp.x * (1.0 - pp.y),         lc, lf, lh, lg, lk);
+    easu_dir(dir, len, (1.0 - pp.x) * pp.y,         lf, li, lk, lj, ln);
+    easu_dir(dir, len, pp.x * pp.y,                 lg, lj, ll, lk, lo);
+
+    float dirR = dot(dir, dir);
+    if (dirR < 1e-6) {
+        dir = vec2(1.0, 0.0);
+    } else {
+        dir *= inversesqrt(dirR);
+    }
+
+    len = len * 0.5;
+    len *= len;
+    float stretch = dot(dir, dir) / max(abs(dir.x), abs(dir.y));
+    vec2 len2 = vec2(1.0 + (stretch - 1.0) * len, 1.0 - 0.5 * len);
+    float lob = 0.5 - 0.29 * len;
+    float clp = 1.0 / lob;
+
+    // Evaluate anisotropic rotated 12-tap kernel
+    vec3 aC = vec3(0.0);
+    float aW = 0.0;
+    float wb = easu_weight(vec2( 0.0, -1.0) - pp, dir, len2, lob, clp); aC += b * wb; aW += wb;
+    float wc = easu_weight(vec2( 1.0, -1.0) - pp, dir, len2, lob, clp); aC += c * wc; aW += wc;
+    float we = easu_weight(vec2(-1.0,  0.0) - pp, dir, len2, lob, clp); aC += e * we; aW += we;
+    float wf = easu_weight(vec2( 0.0,  0.0) - pp, dir, len2, lob, clp); aC += f * wf; aW += wf;
+    float wg = easu_weight(vec2( 1.0,  0.0) - pp, dir, len2, lob, clp); aC += g * wg; aW += wg;
+    float wh = easu_weight(vec2( 2.0,  0.0) - pp, dir, len2, lob, clp); aC += h * wh; aW += wh;
+    float wi = easu_weight(vec2(-1.0,  1.0) - pp, dir, len2, lob, clp); aC += i * wi; aW += wi;
+    float wj = easu_weight(vec2( 0.0,  1.0) - pp, dir, len2, lob, clp); aC += j * wj; aW += wj;
+    float wk = easu_weight(vec2( 1.0,  1.0) - pp, dir, len2, lob, clp); aC += k * wk; aW += wk;
+    float wl = easu_weight(vec2( 2.0,  1.0) - pp, dir, len2, lob, clp); aC += l * wl; aW += wl;
+    float wn = easu_weight(vec2( 0.0,  2.0) - pp, dir, len2, lob, clp); aC += n * wn; aW += wn;
+    float wo = easu_weight(vec2( 1.0,  2.0) - pp, dir, len2, lob, clp); aC += o * wo; aW += wo;
+
+    // Deringing clamp within local 2x2 cell prevents Lanczos negative-lobe halos
+    vec3 min4 = min(min(f, g), min(j, k));
+    vec3 max4 = max(max(f, g), max(j, k));
+    vec3 upscaled = clamp(aC / max(aW, 1e-5), min4, max4);
+
+    // Preset-calibrated subpixel contrast crispness (bounded so zero clipping/ringing occurs)
+    vec3 cellAvg = (f + g + j + k) * 0.25;
+    vec3 outerAvg = (b + c + e + h + i + l + n + o) * 0.125;
+    vec3 crisped = upscaled + (upscaled - mix(cellAvg, outerAvg, 0.35)) * ({SHARP_GAIN} * (0.35 + 0.65 * len));
+    vec3 min12 = min(min4, min(min(min(b, c), min(e, h)), min(min(i, l), min(n, o))));
+    vec3 max12 = max(max4, max(max(max(b, c), max(e, h)), max(max(i, l), max(n, o))));
+    return vec4(clamp(clamp(crisped, min12, max12), 0.0, 1.0), f4.a);
+}
+
+//!DESC Anime4K-PostKernel-RCAS-x{SCALE_TAG}
+//!HOOK POSTKERNEL
+//!BIND HOOKED
+
+float a4k_pk_luma(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+vec4 hook() {
+    vec4 c = HOOKED_texOff(vec2(0.0, 0.0));
+    vec3 n = HOOKED_texOff(vec2( 0.0, -1.0)).rgb;
+    vec3 s = HOOKED_texOff(vec2( 0.0,  1.0)).rgb;
+    vec3 e = HOOKED_texOff(vec2( 1.0,  0.0)).rgb;
+    vec3 w = HOOKED_texOff(vec2(-1.0,  0.0)).rgb;
+    vec3 nw = HOOKED_texOff(vec2(-1.0, -1.0)).rgb;
+    vec3 ne = HOOKED_texOff(vec2( 1.0, -1.0)).rgb;
+    vec3 sw = HOOKED_texOff(vec2(-1.0,  1.0)).rgb;
+    vec3 se = HOOKED_texOff(vec2( 1.0,  1.0)).rgb;
+
+    float gx = (a4k_pk_luma(ne) + 2.0 * a4k_pk_luma(e) + a4k_pk_luma(se))
+             - (a4k_pk_luma(nw) + 2.0 * a4k_pk_luma(w) + a4k_pk_luma(sw));
+    float gy = (a4k_pk_luma(sw) + 2.0 * a4k_pk_luma(s) + a4k_pk_luma(se))
+             - (a4k_pk_luma(nw) + 2.0 * a4k_pk_luma(n) + a4k_pk_luma(ne));
+    float edge = clamp(sqrt(gx * gx + gy * gy), 0.0, 1.0);
+
+    // Analytical 1:1 viewport-pixel RCAS — preserves crispness even when supersampled frames
+    // are downscaled into a windowed TV Live viewport, with zero clipping or halo overshoot.
+    vec3 mn4 = min(min(n, s), min(e, w));
+    vec3 mx4 = max(max(n, s), max(e, w));
+    vec3 mnAll = min(mn4, c.rgb);
+    vec3 mxAll = max(mx4, c.rgb);
+
+    vec3 hitMin = mnAll / max(4.0 * mxAll, vec3(1e-4));
+    vec3 hitMax = (1.0 - mxAll) / max(4.0 * (1.0 - mnAll), vec3(1e-4));
+    vec3 lobe = max(-min(hitMin, hitMax), vec3(-0.20));
+    float strength = clamp({POST_RCAS_GAIN} * (0.35 + 0.65 * smoothstep(0.015, 0.14, edge)), 0.0, 1.0);
+    vec3 wSharp = lobe * strength;
+
+    vec3 rcas = (wSharp * (n + s + e + w) + c.rgb) / max(1.0 + 4.0 * wSharp, vec3(0.25));
+    return vec4(clamp(rcas, 0.0, 1.0), c.a);
 }
 "#;
 
-const GLSL_DEHALO_PASS: &str = r#"// PrismPlay Anime4K-compatible Fine Dehalo / Anti-Ringing pass
+const GLSL_DEHALO_PASS: &str = r#"// PrismPlay Anime4K-compatible Outer-Ring Dehalo / Anti-Ringing pass
 //!DESC Anime4K-Dehalo
 //!HOOK MAIN
 //!BIND HOOKED
 
 vec4 hook() {
-    vec4 c = HOOKED_texOff(0);
-    vec3 n = HOOKED_texOff(vec2( 0.0, -1.0)).rgb;
-    vec3 s = HOOKED_texOff(vec2( 0.0,  1.0)).rgb;
-    vec3 e = HOOKED_texOff(vec2( 1.0,  0.0)).rgb;
-    vec3 w = HOOKED_texOff(vec2(-1.0,  0.0)).rgb;
-    vec3 minN = min(min(n, s), min(e, w));
-    vec3 maxN = max(max(n, s), max(e, w));
-    vec3 soft = clamp(c.rgb, minN, maxN);
-    vec3 halo = abs(c.rgb - soft);
-    float amount = smoothstep(0.03, 0.16, max(max(halo.r, halo.g), halo.b)) * 0.45;
-    return vec4(mix(c.rgb, soft, amount), c.a);
+    vec4 c = HOOKED_texOff(vec2(0.0, 0.0));
+    vec3 n1 = HOOKED_texOff(vec2( 0.0, -1.0)).rgb;
+    vec3 s1 = HOOKED_texOff(vec2( 0.0,  1.0)).rgb;
+    vec3 e1 = HOOKED_texOff(vec2( 1.0,  0.0)).rgb;
+    vec3 w1 = HOOKED_texOff(vec2(-1.0,  0.0)).rgb;
+
+    // Compare against 2px outer support so true 1px sharp edges are preserved while detached halos are suppressed
+    vec3 n2 = HOOKED_texOff(vec2( 0.0, -2.0)).rgb;
+    vec3 s2 = HOOKED_texOff(vec2( 0.0,  2.0)).rgb;
+    vec3 e2 = HOOKED_texOff(vec2( 2.0,  0.0)).rgb;
+    vec3 w2 = HOOKED_texOff(vec2(-2.0,  0.0)).rgb;
+
+    vec3 min1 = min(min(n1, s1), min(e1, w1));
+    vec3 max1 = max(max(n1, s1), max(e1, w1));
+    vec3 min2 = min(min1, min(min(n2, s2), min(e2, w2)));
+    vec3 max2 = max(max1, max(max(n2, s2), max(e2, w2)));
+
+    vec3 clampedOuter = clamp(c.rgb, min2, max2);
+    vec3 overshoot = abs(c.rgb - clampedOuter);
+    float haloAmt = smoothstep(0.015, 0.10, max(max(overshoot.r, overshoot.g), overshoot.b)) * 0.75;
+    return vec4(mix(c.rgb, clampedOuter, haloAmt), c.a);
 }
 "#;
 
@@ -306,18 +569,26 @@ impl ShaderManager {
         };
         let scale_expr = if (norm_scale - 1.5).abs() < 0.05 {
             "1.5"
+        } else if (norm_scale - 3.0).abs() < 0.05 {
+            "3.0"
+        } else if (norm_scale - 4.0).abs() < 0.05 {
+            "4.0"
         } else {
-            scale_tag
+            "2.0"
         };
-        let sharp_gain = match norm_mode {
-            "mode_a" | "mode_aa" => "-0.16",
-            "mode_b" | "mode_bb" => "-0.125",
-            _ => "-0.10",
+        let (sharp_gain, post_rcas_gain) = match norm_mode {
+            "mode_aa" => ("0.90", "0.92"),
+            "mode_a" => ("0.84", "0.85"),
+            "mode_bb" => ("0.74", "0.84"),
+            "mode_ca" => ("0.70", "0.82"),
+            "mode_b" => ("0.66", "0.76"),
+            _ => ("0.56", "0.72"),
         };
         let upscale_code = GLSL_UPSCALE_TEMPLATE
             .replace("{SCALE}", scale_expr)
             .replace("{SCALE_TAG}", scale_tag)
-            .replace("{SHARP_GAIN}", sharp_gain);
+            .replace("{SHARP_GAIN}", sharp_gain)
+            .replace("{POST_RCAS_GAIN}", post_rcas_gain);
 
         let clamp = self.ensure_file("Anime4K_Clamp_Highlights.glsl", GLSL_CLAMP_HIGHLIGHTS)?;
         let restore_m = self.ensure_file("Anime4K_Restore_M.glsl", GLSL_RESTORE_LIGHT)?;
@@ -331,9 +602,9 @@ impl ShaderManager {
             "mode_a" => vec![clamp, restore_vl, upscale],
             "mode_b" => vec![clamp, restore_m, upscale],
             "mode_c" => vec![clamp, upscale],
-            "mode_aa" => vec![clamp, restore_vl.clone(), darken, upscale, restore_m, dehalo],
+            "mode_aa" => vec![clamp, restore_vl, darken, upscale, restore_m, dehalo],
             "mode_bb" => vec![clamp, restore_m.clone(), darken, upscale, restore_m, dehalo],
-            "mode_ca" => vec![clamp, upscale, restore_m, dehalo],
+            "mode_ca" => vec![clamp, restore_m.clone(), upscale, restore_m, dehalo],
             _ => Vec::new(),
         };
 
@@ -393,5 +664,28 @@ mod tests {
         let _ = mgr.resolve_shader_paths("mode_c", 2.0).unwrap();
         let after = std::fs::read_to_string(&custom).unwrap();
         assert!(after.starts_with("// Custom Official Anime4K v4"));
+    }
+
+    #[test]
+    fn upgrades_legacy_builtin_shaders_and_allows_windowed_supersampling() {
+        let dir = tempdir().unwrap();
+        let mgr = ShaderManager::new(dir.path().to_path_buf()).unwrap();
+        let legacy = dir.path().join("Anime4K_Upscale_mode_ca_x2.glsl");
+        std::fs::write(
+            &legacy,
+            "// PrismPlay Anime4K-compatible Edge-Directed CAS Upscaler (2x)\n//!WHEN OUTPUT.w HOOKED.w / 1.1 >\n",
+        )
+        .unwrap();
+
+        let (m, s, paths) = mgr.resolve_shader_paths("mode_ca", 2.0).unwrap();
+        assert_eq!(m, "mode_ca");
+        assert!((s - 2.0).abs() < 0.01);
+        let upgraded = std::fs::read_to_string(&legacy).unwrap();
+        assert!(!upgraded.contains("OUTPUT.w HOOKED.w / 1.1 >"));
+        assert!(upgraded.contains("easu_weight"));
+        for p in &paths {
+            let body = std::fs::read_to_string(p).unwrap();
+            assert!(!body.contains("texOff(0)"));
+        }
     }
 }

@@ -66,7 +66,11 @@ export interface PancheckLinkInput {
   url: string;
   password?: string;
   cloudType?: string | null;
+  note?: string | null;
+  expectedEpisodes?: number | null;
 }
+
+export type PancheckContentStatus = 'complete' | 'incomplete' | 'empty' | 'unchecked';
 
 export interface PancheckLinkResult {
   url: string;
@@ -76,6 +80,14 @@ export interface PancheckLinkResult {
   rateLimited: boolean;
   fromCache: boolean;
   checkedAt: number;
+  contentStatus: Extensible<PancheckContentStatus>;
+  episodeCount?: number | null;
+  videoFileCount?: number | null;
+  versionCount?: number | null;
+  episodeRange?: string | null;
+  missingEpisodes: number[];
+  missingSummary?: string | null;
+  truncated: boolean;
 }
 
 export interface PancheckTaskStatus {
@@ -85,6 +97,7 @@ export interface PancheckTaskStatus {
   completed: number;
   validCount: number;
   invalidCount: number;
+  incompleteCount: number;
   results: PancheckLinkResult[];
   createdAt: number;
   updatedAt: number;

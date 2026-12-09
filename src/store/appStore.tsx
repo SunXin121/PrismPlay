@@ -10,7 +10,12 @@ import React, {
 import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
 import { detectNetdiskLinkLocal, looksLikeQuarkLink, normalizeCloudToProvider } from '@/lib/format';
 import { isDuanjuVerticalDisabled } from '@/lib/localSettings';
-import { buildSessionPlayRecord } from '@/lib/playRecordService';
+import {
+  buildSessionPlayRecord,
+  buildSimplifiedTitleLookup,
+  findEpisodeIndexInList,
+  resolveSyncedResumeState,
+} from '@/lib/playRecordService';
 import {
   finishTopProgress,
   parseRoute,
@@ -18,7 +23,7 @@ import {
   startTopProgress,
   triggerGlobalError,
 } from '@/lib/router';
-import { buildDirectPlaySession } from '@/lib/session';
+import { buildDirectPlaySession, getActiveEpisodes } from '@/lib/session';
 import {
   DEFAULT_MPV_STATE,
   DEFAULT_SETTINGS,
@@ -105,6 +110,7 @@ export interface AppContextValue {
   settings: AppSettings;
   settingsLoaded: boolean;
   updateSettings: (next: AppSettings, silent?: boolean) => Promise<void>;
+  syncSettingsState: (next: AppSettings) => void;
   toggleTheme: () => void;
   route: AppRoute;
   routeEntryId: string;
@@ -460,7 +466,8 @@ const AppInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children })
   const refreshPlayRecords = useCallback(async () => {
     if (!isTauriRuntime()) return;
     try {
-      const list = await api.listPlayRecords(80);
+      const limit = Math.max(200, settingsRef.current.site.maxPlayRecords || 200);
+      const list = await api.listPlayRecords(limit);
       setPlayRecords(list);
     } catch {
       // ignore
@@ -512,7 +519,7 @@ const AppInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children })
       try {
         const [s, rec, fav, det, recScripts] = await Promise.all([
           api.getSettings(),
-          api.listPlayRecords(80),
+          api.listPlayRecords(200),
           api.listFavorites(),
           api.mpvDetect(),
           api.scriptsListRecommendSources().catch(() => []),
@@ -583,6 +590,10 @@ const AppInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children })
     return () => window.clearInterval(timer);
   }, []);
 
+  const syncSettingsState = useCallback((next: AppSettings) => {
+    setSettings(mergeWithDefaultSettings(next));
+  }, []);
+
   const updateSettings = useCallback(
     async (next: AppSettings, silent = false) => {
       const normalized = mergeWithDefaultSettings(next);
@@ -641,25 +652,171 @@ const AppInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children })
     }
   }, [route.name, refreshPlayRecords, setVideoCutout]);
 
+  const getPlayRecordsWithLiveMpv = useCallback((): PlayRecord[] => {
+    const base = playRecordsRef.current;
+    const st = mpvStateRef.current;
+    if (!st.running || !st.sessionId || st.episodeIndex == null || st.timePos < 5) {
+      return base;
+    }
+    const liveSess = sessionMapRef.current.get(st.sessionId);
+    if (!liveSess || liveSess.origin === 'live') return base;
+    const active = activePlayMetaRef.current;
+    const lineId = active?.sessionId === st.sessionId ? active.lineId : liveSess.activeLineId;
+    const liveMeta = active?.sessionId === st.sessionId ? active.meta : undefined;
+    const existingRec = base.find((r) => r.id === liveSess.id);
+    const snapshot = buildSessionPlayRecord({
+      session: liveSess,
+      episodeIndex: st.episodeIndex,
+      positionSec: st.timePos,
+      durationSec: st.duration,
+      lineId,
+      quality: active?.sessionId === st.sessionId ? active.quality : undefined,
+      meta: liveMeta,
+      existingRecord: existingRec,
+    });
+    const idx = base.findIndex((r) => r.id === snapshot.id);
+    if (idx < 0) return [snapshot, ...base];
+    const next = base.slice();
+    next[idx] = snapshot;
+    return next;
+  }, []);
+
+  const enrichNetdiskMetaWithSimplifiedSync = useCallback(
+    async (
+      unified: UnifiedPlaySession,
+      meta?: PlayContextMeta
+    ): Promise<PlayContextMeta | undefined> => {
+      if (unified.origin === 'live') return meta;
+      if (
+        (meta?.initialPositionSec != null && meta.initialPositionSec >= 5) ||
+        (meta?.initialEpisodeIndex != null && meta.initialEpisodeIndex > 0)
+      ) {
+        return meta;
+      }
+      const records = getPlayRecordsWithLiveMpv();
+      if (records.length === 0) return meta;
+      const fast = resolveSyncedResumeState({ session: unified, meta, records });
+      if (fast) return meta;
+
+      const activeEps = getActiveEpisodes(unified, meta?.initialLineId || unified.activeLineId);
+      const texts: Array<string | null | undefined> = [
+        meta?.title,
+        meta?.searchTitle,
+        unified.title,
+        unified.searchTitle,
+        ...(activeEps.length === 1 ? [activeEps[0]?.displayTitle, activeEps[0]?.name] : []),
+      ];
+      for (const r of records) {
+        if (r.origin !== 'live') {
+          texts.push(r.title, r.searchTitle);
+        }
+      }
+      const simplifiedLookup = await buildSimplifiedTitleLookup(texts);
+      if (simplifiedLookup.size === 0) return meta;
+      const synced = resolveSyncedResumeState({
+        session: unified,
+        meta,
+        records,
+        simplifiedLookup,
+      });
+      if (!synced) return meta;
+      const src = synced.matchedRecord;
+      return {
+        ...meta,
+        poster: meta?.poster || src.poster || '',
+        backdrop: meta?.backdrop || src.backdrop || '',
+        year: meta?.year || src.year || '',
+        tmdbId: meta?.tmdbId ?? src.tmdbId ?? null,
+        mediaType: meta?.mediaType ?? src.mediaType ?? null,
+        initialLineId: synced.lineId,
+        initialEpisodeIndex: synced.episodeIndex,
+        initialPositionSec: synced.positionSec,
+        initialDurationSec: synced.durationSec > 1 ? synced.durationSec : undefined,
+        inheritedProgressJson: JSON.stringify(synced.episodeProgressMap),
+        syncedProgressLabel: synced.isCrossSource && synced.label ? synced.label : undefined,
+      };
+    },
+    [getPlayRecordsWithLiveMpv]
+  );
+
   const openUnifiedAndPlay = useCallback(
     (session: UnifiedPlaySession, meta?: PlayContextMeta) => {
       putUnifiedSession(session);
+      const preferredLineId =
+        meta?.initialLineId ||
+        (meta?.preferredLineName
+          ? session.lines.find((l) => l.name === meta.preferredLineName)?.id
+          : undefined) ||
+        session.activeLineId;
+      const activeEps = getActiveEpisodes(session, preferredLineId);
+
+      const hasExplicitResume =
+        (meta?.initialPositionSec != null && meta.initialPositionSec >= 5) ||
+        (meta?.initialEpisodeIndex != null && meta.initialEpisodeIndex > 0);
+      const records = session.origin !== 'live' ? getPlayRecordsWithLiveMpv() : [];
+      const synced =
+        !hasExplicitResume && session.origin !== 'live'
+          ? resolveSyncedResumeState({
+              session,
+              meta,
+              records,
+              lineId: preferredLineId,
+            })
+          : null;
+
+      let initialEpisodeIndex = hasExplicitResume
+        ? meta?.initialEpisodeIndex
+        : (synced?.episodeIndex ?? meta?.initialEpisodeIndex);
+      if (hasExplicitResume && initialEpisodeIndex != null && meta?.initialEpisodeNumber != null) {
+        initialEpisodeIndex = findEpisodeIndexInList(activeEps, {
+          episodeNumber: meta.initialEpisodeNumber,
+          seasonNumber: meta.initialSeasonNumber,
+          fallbackIndex: initialEpisodeIndex,
+        });
+      } else if (initialEpisodeIndex != null && activeEps.length > 0) {
+        initialEpisodeIndex = Math.min(Math.max(0, initialEpisodeIndex), activeEps.length - 1);
+      }
+
+      const matchedRec = synced?.matchedRecord;
+      const resolvedLineId = synced?.lineId || preferredLineId;
+      const initialPositionSec = hasExplicitResume
+        ? meta?.initialPositionSec
+        : (synced?.positionSec ?? meta?.initialPositionSec);
+      const initialDurationSec =
+        meta?.initialDurationSec != null
+          ? meta.initialDurationSec
+          : synced && synced.durationSec > 1
+            ? synced.durationSec
+            : undefined;
+      const inheritedProgressJson =
+        meta?.inheritedProgressJson ||
+        (synced && Object.keys(synced.episodeProgressMap).length > 0
+          ? JSON.stringify(synced.episodeProgressMap)
+          : undefined);
+      const syncedProgressLabel =
+        meta?.syncedProgressLabel ||
+        (synced?.isCrossSource && synced.label ? synced.label : undefined);
+
       navigate({
         name: 'play',
         sessionId: session.id,
         session,
         meta: {
           title: meta?.title || session.title,
-          poster: meta?.poster || session.poster,
-          backdrop: meta?.backdrop || session.backdrop,
-          year: meta?.year || session.year,
+          poster: meta?.poster || session.poster || matchedRec?.poster || '',
+          backdrop: meta?.backdrop || session.backdrop || matchedRec?.backdrop || '',
+          year: meta?.year || session.year || matchedRec?.year || '',
           overview: meta?.overview || session.overview,
-          tmdbId: meta?.tmdbId ?? session.tmdbId ?? null,
-          mediaType: meta?.mediaType ?? session.mediaType ?? null,
+          tmdbId: meta?.tmdbId ?? session.tmdbId ?? matchedRec?.tmdbId ?? null,
+          mediaType: meta?.mediaType ?? session.mediaType ?? matchedRec?.mediaType ?? null,
           voteAverage: meta?.voteAverage ?? session.voteAverage,
-          initialEpisodeIndex: meta?.initialEpisodeIndex,
-          initialPositionSec: meta?.initialPositionSec,
-          initialLineId: meta?.initialLineId || session.activeLineId,
+          initialEpisodeIndex,
+          initialPositionSec,
+          initialDurationSec,
+          initialLineId: resolvedLineId,
+          preferredLineName: meta?.preferredLineName,
+          inheritedProgressJson,
+          syncedProgressLabel,
           sourceKind: session.sourceKind,
           sourceName: session.sourceName,
           sourceKey: session.sourceKey,
@@ -668,7 +825,7 @@ const AppInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children })
         },
       });
     },
-    [navigate, putUnifiedSession]
+    [getPlayRecordsWithLiveMpv, navigate, putUnifiedSession]
   );
 
   const openSourceItemAndPlay = useCallback(
@@ -785,10 +942,11 @@ const AppInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children })
       startTopProgress();
       try {
         const unified = await api.quarkOpenShareUnified(shareUrl, passcode, meta?.title);
+        const enrichedMeta = await enrichNetdiskMetaWithSimplifiedSync(unified, meta);
         openUnifiedAndPlay(unified, {
-          ...meta,
-          title: meta?.title || unified.title,
-          autoStart: meta?.autoStart ?? true,
+          ...enrichedMeta,
+          title: enrichedMeta?.title || unified.title,
+          autoStart: enrichedMeta?.autoStart ?? true,
         });
       } catch (e) {
         showToast(getErrorMessage(e, '解析夸克分享链接失败'), 'error');
@@ -797,7 +955,7 @@ const AppInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children })
         finishTopProgress();
       }
     },
-    [navigate, openUnifiedAndPlay, settings.quark.cookie, showToast]
+    [enrichNetdiskMetaWithSimplifiedSync, navigate, openUnifiedAndPlay, settings.quark.cookie, showToast]
   );
 
   const openNetdiskAndPlay = useCallback(
@@ -822,13 +980,14 @@ const AppInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children })
           providerHint: effectiveProvider || providerHint || undefined,
           title: meta?.title,
         });
+        const enrichedMeta = await enrichNetdiskMetaWithSimplifiedSync(unified, meta);
         openUnifiedAndPlay(unified, {
-          ...meta,
-          title: meta?.title || unified.title,
+          ...enrichedMeta,
+          title: enrichedMeta?.title || unified.title,
           sourceKind: unified.sourceKind,
           sourceName: unified.sourceName,
           sourceKey: unified.sourceKey,
-          autoStart: meta?.autoStart ?? true,
+          autoStart: enrichedMeta?.autoStart ?? true,
         });
       } catch (e) {
         const msg = getErrorMessage(e, '解析网盘分享链接失败');
@@ -841,7 +1000,7 @@ const AppInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children })
         finishTopProgress();
       }
     },
-    [navigate, openQuarkAndPlay, openUnifiedAndPlay, showToast]
+    [enrichNetdiskMetaWithSimplifiedSync, navigate, openQuarkAndPlay, openUnifiedAndPlay, showToast]
   );
 
   const openPlayRecord = useCallback(
@@ -855,6 +1014,12 @@ const AppInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children })
         mediaType: rec.mediaType,
         initialEpisodeIndex: rec.episodeIndex,
         initialPositionSec: rec.positionSec,
+        initialDurationSec: rec.durationSec > 1 ? rec.durationSec : undefined,
+        preferredLineName: rec.line || undefined,
+        inheritedProgressJson:
+          rec.episodeProgressJson && rec.episodeProgressJson !== '{}'
+            ? rec.episodeProgressJson
+            : undefined,
         sourceKind: rec.source,
         sourceName: rec.sourceName,
         searchTitle: rec.searchTitle || rec.title,
@@ -1061,6 +1226,7 @@ const AppInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children })
       settings,
       settingsLoaded,
       updateSettings,
+      syncSettingsState,
       toggleTheme,
       route,
       routeEntryId,
@@ -1120,6 +1286,7 @@ const AppInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children })
       settings,
       settingsLoaded,
       updateSettings,
+      syncSettingsState,
       toggleTheme,
       route,
       routeEntryId,

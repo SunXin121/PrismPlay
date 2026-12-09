@@ -233,6 +233,8 @@ export interface EpisodeProgressEntry {
   positionSec: number;
   durationSec: number;
   updatedAt?: number;
+  season?: number | null;
+  episode?: number | null;
 }
 
 export interface PlayRecord {
@@ -483,8 +485,14 @@ export interface PlayContextMeta {
   mediaType?: string | null;
   voteAverage?: number;
   initialEpisodeIndex?: number;
+  initialEpisodeNumber?: number | null;
+  initialSeasonNumber?: number | null;
   initialPositionSec?: number;
+  initialDurationSec?: number;
   initialLineId?: string;
+  preferredLineName?: string;
+  inheritedProgressJson?: string;
+  syncedProgressLabel?: string;
   sourceKind?: string;
   sourceName?: string;
   sourceKey?: string;

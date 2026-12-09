@@ -395,19 +395,44 @@ pub(crate) struct QuarkSessionInfo {
 
 impl QuarkSessionInfo {
     pub fn into_unified(self) -> UnifiedPlaySession {
-        let episodes = self
+        let share_inputs: Vec<crate::filename::ShareVideoInput> = self
+            .files
+            .iter()
+            .map(|f| crate::filename::ShareVideoInput {
+                name: f.name.clone(),
+                folder_path: f.folder_path.clone(),
+                size: f.size,
+            })
+            .collect();
+        let grouping = crate::filename::group_share_video_lines(&share_inputs, "夸克原画");
+        let vod_remarks = crate::filename::format_share_vod_remarks(&grouping);
+        let media_type = Some(
+            if grouping.unique_episode_count > 1 {
+                "tv"
+            } else {
+                "movie"
+            }
+            .to_string(),
+        );
+
+        let all_episodes: Vec<MediaEpisodeItem> = self
             .files
             .into_iter()
-            .map(|f| MediaEpisodeItem {
+            .zip(grouping.enriched.iter())
+            .map(|(f, en)| MediaEpisodeItem {
                 id: f.fid.clone(),
                 name: f.name,
                 display_title: f.display_title,
                 url: None,
                 size: Some(f.size),
-                season: f.season,
-                episode: f.episode,
-                is_ova: f.is_ova,
-                quality_tags: f.quality_tags,
+                season: f.season.or(en.season),
+                episode: f.episode.or(en.episode),
+                is_ova: f.is_ova || en.is_ova,
+                quality_tags: if en.quality_tags.len() >= f.quality_tags.len() {
+                    en.quality_tags.clone()
+                } else {
+                    f.quality_tags
+                },
                 headers: None,
                 proxy_mode: "quark".to_string(),
                 need_resolve: true,
@@ -415,6 +440,34 @@ impl QuarkSessionInfo {
                 folder_path: Some(f.folder_path),
             })
             .collect();
+
+        let lines: Vec<MediaPlayLine> = if grouping.lines.is_empty() {
+            vec![MediaPlayLine {
+                id: "default".to_string(),
+                name: "夸克原画".to_string(),
+                source_key: Some("quark".to_string()),
+                episodes: all_episodes,
+                headers: None,
+                remarks: String::new(),
+            }]
+        } else {
+            grouping
+                .lines
+                .into_iter()
+                .map(|gl| MediaPlayLine {
+                    id: gl.id,
+                    name: gl.name,
+                    source_key: Some("quark".to_string()),
+                    episodes: gl
+                        .indices
+                        .into_iter()
+                        .filter_map(|idx| all_episodes.get(idx).cloned())
+                        .collect(),
+                    headers: None,
+                    remarks: gl.remarks,
+                })
+                .collect()
+        };
 
         let subtitles = self
             .subtitles
@@ -432,14 +485,10 @@ impl QuarkSessionInfo {
             })
             .collect();
 
-        let line = MediaPlayLine {
-            id: "default".to_string(),
-            name: "夸克原画".to_string(),
-            source_key: Some("quark".to_string()),
-            episodes,
-            headers: None,
-            remarks: String::new(),
-        };
+        let active_line_id = lines
+            .first()
+            .map(|l| l.id.clone())
+            .unwrap_or_else(|| "default".to_string());
 
         UnifiedPlaySession {
             id: self.id,
@@ -453,17 +502,17 @@ impl QuarkSessionInfo {
             year: String::new(),
             overview: String::new(),
             tmdb_id: None,
-            media_type: None,
+            media_type,
             vote_average: 0.0,
             search_title: self.title,
-            vod_remarks: String::new(),
+            vod_remarks,
             is_anime: false,
             is_duanju: false,
             share_url: Some(self.share_url),
             passcode: Some(self.passcode),
             share_id: Some(self.share_id),
-            active_line_id: "default".to_string(),
-            lines: vec![line],
+            active_line_id,
+            lines,
             subtitles,
             headers: None,
             proxy_mode: "quark".to_string(),
@@ -2507,6 +2556,10 @@ pub struct NetdiskSavedFileRecord {
     pub created_at: i64,
 }
 
+fn default_pancheck_content_status() -> String {
+    "unchecked".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PancheckLinkInput {
@@ -2515,6 +2568,12 @@ pub struct PancheckLinkInput {
     pub password: String,
     #[serde(default)]
     pub cloud_type: Option<String>,
+    /// Optional PanSou note/title used to detect explicit `全N集` trailing gaps.
+    #[serde(default)]
+    pub note: Option<String>,
+    /// Optional expected episode count override (when unambiguous).
+    #[serde(default)]
+    pub expected_episodes: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2527,6 +2586,30 @@ pub struct PancheckLinkResult {
     pub rate_limited: bool,
     pub from_cache: bool,
     pub checked_at: i64,
+    /// "complete" | "incomplete" | "empty" | "unchecked"
+    #[serde(default = "default_pancheck_content_status")]
+    pub content_status: String,
+    /// Deduplicated logical regular episode count (e.g. 7 for 7 eps × 4 qualities).
+    #[serde(default)]
+    pub episode_count: Option<usize>,
+    /// Raw video file count before quality/version deduplication (e.g. 28).
+    #[serde(default)]
+    pub video_file_count: Option<usize>,
+    /// Detected quality/version group count (e.g. 4).
+    #[serde(default)]
+    pub version_count: Option<usize>,
+    /// Human-readable episode coverage summary (e.g. "1-7集").
+    #[serde(default)]
+    pub episode_range: Option<String>,
+    /// Flattened missing episode numbers (capped at 50 for compact IPC payloads).
+    #[serde(default)]
+    pub missing_episodes: Vec<u32>,
+    /// Human-readable completeness warning (e.g. "缺第1集", "缺第3、5集").
+    #[serde(default)]
+    pub missing_summary: Option<String>,
+    /// True if directory inspection stopped at the recursive traversal cap.
+    #[serde(default)]
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2539,6 +2622,8 @@ pub struct PancheckTaskStatus {
     pub completed: usize,
     pub valid_count: usize,
     pub invalid_count: usize,
+    #[serde(default)]
+    pub incomplete_count: usize,
     pub results: Vec<PancheckLinkResult>,
     pub created_at: i64,
     pub updated_at: i64,

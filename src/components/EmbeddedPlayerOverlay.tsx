@@ -252,7 +252,7 @@ export const EmbeddedPlayerOverlay: React.FC<EmbeddedPlayerOverlayProps> = ({
   heatmap = null,
   verticalArrowMode = 'volume',
 }) => {
-  const { settings, updateSettings, setVideoCutout, showToast } = useApp();
+  const { settings, updateSettings, syncSettingsState, setVideoCutout, showToast } = useApp();
 
   const seekStep = Math.max(1, Number(settings.mpv.seekStepSeconds) || RECOMMENDED_SEEK_STEP);
   const quickForward = Math.max(
@@ -1209,18 +1209,27 @@ export const EmbeddedPlayerOverlay: React.FC<EmbeddedPlayerOverlayProps> = ({
           const snap = await api.mpvSetShader(nextPreset, nextScale, true);
           appliedPreset = snap.activeShaderPreset || nextPreset;
           appliedScale = snap.activeShaderScale || nextScale;
-        }
-        void updateSettings(
-          {
+          syncSettingsState({
             ...settingsRef.current,
             mpv: {
               ...settingsRef.current.mpv,
               shaderPreset: appliedPreset,
               shaderScale: appliedScale,
             },
-          },
-          true
-        ).catch(() => {});
+          });
+        } else {
+          void updateSettings(
+            {
+              ...settingsRef.current,
+              mpv: {
+                ...settingsRef.current.mpv,
+                shaderPreset: appliedPreset,
+                shaderScale: appliedScale,
+              },
+            },
+            true
+          ).catch(() => {});
+        }
         const matched = shaderPresets.find((p) => p.id === appliedPreset);
         showOsd(
           appliedPreset === 'off'
@@ -1231,7 +1240,7 @@ export const EmbeddedPlayerOverlay: React.FC<EmbeddedPlayerOverlayProps> = ({
         showToast(getErrorMessage(err, '切换超分着色器失败'), 'error');
       }
     },
-    [shaderPresets, showOsd, showToast, updateSettings]
+    [shaderPresets, showOsd, showToast, syncSettingsState, updateSettings]
   );
   const effectiveHeatmap = heatmap ?? danmakuInfo?.heatmap ?? null;
 

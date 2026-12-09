@@ -48,7 +48,12 @@ import {
   formatSpeed,
   stripDanmakuSource,
 } from '@/lib/format';
-import { buildSessionPlayRecord } from '@/lib/playRecordService';
+import {
+  buildSessionPlayRecord,
+  buildSimplifiedTitleLookup,
+  findEpisodeIndexInList,
+  resolveSyncedResumeState,
+} from '@/lib/playRecordService';
 import {
   getActiveEpisodes,
   getActiveLine,
@@ -193,7 +198,15 @@ export const PlayPage: React.FC<PlayPageProps> = ({
   // ── Phase 3 states (T3.1~T3.8) ──
   const [skipConfig, setSkipConfig] = useState<SkipConfig | null>(null);
   const [epFilterConfig, setEpFilterConfig] = useState<EpisodeFilterConfig | null>(null);
-  const [episodeProgress, setEpisodeProgress] = useState<Record<string, EpisodeProgressEntry>>({});
+  const [episodeProgress, setEpisodeProgress] = useState<Record<string, EpisodeProgressEntry>>(
+    () => {
+      if (initialMeta?.inheritedProgressJson) {
+        return parseEpisodeProgressMap(initialMeta.inheritedProgressJson);
+      }
+      const existingRec = playRecords.find((r) => r.id === sessionId);
+      return parseEpisodeProgressMap(existingRec?.episodeProgressJson);
+    }
+  );
   const [heatmapData, setHeatmapData] = useState<DanmakuHeatmapData | null>(null);
   // ── Phase 6 offline playback states (T6.3 ~ T6.4) ──
   const [downloadModalOpen, setDownloadModalOpen] = useState(false);
@@ -208,6 +221,14 @@ export const PlayPage: React.FC<PlayPageProps> = ({
   episodeProgressRef.current = episodeProgress;
 
   const autoStartedRef = useRef(false);
+  const deferredSyncAppliedRef = useRef(
+    Boolean(
+      (initialMeta?.initialPositionSec ?? 0) >= 5 ||
+        (initialMeta?.initialEpisodeIndex ?? 0) > 0 ||
+        initialMeta?.syncedProgressLabel
+    )
+  );
+  const lastDeferredSyncSigRef = useRef<string>('');
   const metaRef = useRef(meta);
   metaRef.current = meta;
   const sessionRef = useRef(session);
@@ -484,7 +505,14 @@ export const PlayPage: React.FC<PlayPageProps> = ({
     introSkippedKeyRef.current = '';
     outroSkippedKeyRef.current = '';
     const existingRec = playRecords.find((r) => r.id === sessionId);
-    setEpisodeProgress(parseEpisodeProgressMap(existingRec?.episodeProgressJson));
+    const resolvedMap = initialMeta?.inheritedProgressJson
+      ? {
+          ...parseEpisodeProgressMap(existingRec?.episodeProgressJson),
+          ...parseEpisodeProgressMap(initialMeta.inheritedProgressJson),
+        }
+      : parseEpisodeProgressMap(existingRec?.episodeProgressJson);
+    episodeProgressRef.current = resolvedMap;
+    setEpisodeProgress(resolvedMap);
     if (!isTauriRuntime() || !sessionId) return;
     let cancelled = false;
     api
@@ -612,9 +640,16 @@ export const PlayPage: React.FC<PlayPageProps> = ({
       if (old && Math.abs(old.positionSec - pos) < 3 && Math.abs(old.durationSec - dur) < 2) {
         return prev;
       }
+      const curEp = getActiveEpisodes(session, activeLineId)[epIdx];
       return {
         ...prev,
-        [key]: { positionSec: pos, durationSec: dur, updatedAt: Math.floor(Date.now() / 1000) },
+        [key]: {
+          positionSec: pos,
+          durationSec: dur,
+          updatedAt: Math.floor(Date.now() / 1000),
+          ...(curEp?.season != null && curEp.season > 0 ? { season: curEp.season } : {}),
+          ...(curEp?.episode != null && curEp.episode >= 0 ? { episode: curEp.episode } : {}),
+        },
       };
     });
 
@@ -995,6 +1030,7 @@ export const PlayPage: React.FC<PlayPageProps> = ({
           const res = await api.playQuarkEpisode({
             sessionId: sess.id,
             episodeIndex: epIdx,
+            fileFid: ep.rawFid ?? undefined,
             quality: opts?.quality,
             startSec: opts?.startSec ?? 0,
             autoLoadSubtitles: true,
@@ -1017,6 +1053,7 @@ export const PlayPage: React.FC<PlayPageProps> = ({
           const res = await api.netdiskPlayEpisode({
             sessionId: sess.id,
             episodeIndex: epIdx,
+            fileFid: ep.rawFid ?? undefined,
             quality: opts?.quality,
             startSec: opts?.startSec ?? 0,
             displayTitle,
@@ -1028,7 +1065,7 @@ export const PlayPage: React.FC<PlayPageProps> = ({
           if (res.proxied) extraHint += ' · 本地代理';
           // Best-effort refresh quality list in background without blocking playback
           void api
-            .netdiskResolveEpisodeUrl(sess.id, epIdx, opts?.quality)
+            .netdiskResolveEpisodeUrl(sess.id, epIdx, opts?.quality, ep.rawFid ?? undefined)
             .then((info) => {
               if (info.qualities.length > 1) {
                 setQualities(
@@ -1097,12 +1134,17 @@ export const PlayPage: React.FC<PlayPageProps> = ({
         const shouldSaveRecord =
           sess.origin !== 'live' || settings.site.saveLivePlayRecords;
         if (shouldSaveRecord) {
+          const knownDuration =
+            episodeProgressRef.current[String(epIdx)]?.durationSec ??
+            (epIdx === (metaRef.current.initialEpisodeIndex ?? 0)
+              ? (metaRef.current.initialDurationSec ?? 0)
+              : 0);
           await api.savePlayRecord(
             buildSessionPlayRecord({
               session: sess,
               episodeIndex: epIdx,
               positionSec: sess.origin === 'live' ? 0 : opts?.startSec ?? 0,
-              durationSec: 0,
+              durationSec: sess.origin === 'live' ? 0 : knownDuration,
               lineId: resolvedLineId,
               quality: launchedQuality,
               meta: metaRef.current,
@@ -1152,11 +1194,13 @@ export const PlayPage: React.FC<PlayPageProps> = ({
       const idx = mpvState.episodeIndex ?? episodeIndex;
       if (mpvState.episodeIndex != null) setEpisodeIndex(mpvState.episodeIndex);
       if (isQuarkSession(session)) {
+        const eps = getActiveEpisodes(session, activeLineIdRef.current);
+        const curFid = eps[idx]?.rawFid ?? undefined;
         if (proxyStats.port > 0) {
-          setStreamUrl(buildLocalStreamUrl(proxyStats.port, session.id, idx));
+          setStreamUrl(buildLocalStreamUrl(proxyStats.port, session.id, idx, undefined, curFid));
         }
         void api
-          .quarkGetEpisodeQualities(session.id, idx)
+          .quarkGetEpisodeQualities(session.id, idx, curFid)
           .then(setQualities)
           .catch(() => {});
       } else {
@@ -1166,12 +1210,159 @@ export const PlayPage: React.FC<PlayPageProps> = ({
       return;
     }
     if (initialMeta?.autoStart !== false) {
-      void startEpisode(initialMeta?.initialEpisodeIndex ?? 0, {
-        startSec: initialMeta?.initialPositionSec ?? 0,
-        lineId: initialMeta?.initialLineId || session.activeLineId,
+      let startIdx = initialMeta?.initialEpisodeIndex ?? 0;
+      let startSec = initialMeta?.initialPositionSec ?? 0;
+      let startLineId = initialMeta?.initialLineId || session.activeLineId;
+      let syncLabel = initialMeta?.syncedProgressLabel;
+
+      // Also resolve persisted progress when PlayPage is opened directly via URL hash restore
+      if (
+        session.origin !== 'live' &&
+        initialMeta?.initialPositionSec == null &&
+        initialMeta?.initialEpisodeIndex == null &&
+        playRecords.length > 0
+      ) {
+        const synced = resolveSyncedResumeState({
+          session,
+          meta: metaRef.current,
+          records: playRecords,
+          lineId: startLineId,
+        });
+        if (synced) {
+          startIdx = synced.episodeIndex;
+          startSec = synced.positionSec;
+          startLineId = synced.lineId;
+          if (Object.keys(synced.episodeProgressMap).length > 0) {
+            episodeProgressRef.current = synced.episodeProgressMap;
+            setEpisodeProgress(synced.episodeProgressMap);
+          }
+          if (synced.isCrossSource && synced.label) {
+            syncLabel = synced.label;
+          }
+          deferredSyncAppliedRef.current = true;
+        }
+      }
+
+      if (syncLabel) {
+        showToast(`已同步上次观看进度（${syncLabel}）`, 'info');
+      }
+      void startEpisode(startIdx, {
+        startSec,
+        lineId: startLineId,
       });
     }
   }, [session]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Stage-2 deferred cross-link progress sync: once auto TMDB scrape or manual metadata correction
+  // identifies `tmdbId` (or after `playRecords` finish loading), sync progress if still near 0:00.
+  useEffect(() => {
+    if (deferredSyncAppliedRef.current) return;
+    if (!session || session.origin === 'live' || playRecords.length === 0) return;
+    if (launchingRef.current) return;
+    const isPlayingThis = mpvState.running && mpvState.sessionId === session.id;
+    if (!isPlayingThis) return;
+    // Never interrupt once user has watched or seeked past the first 25 seconds
+    if (mpvState.timePos >= 25 || (mpvState.episodeIndex ?? episodeIndex) > 0) {
+      deferredSyncAppliedRef.current = true;
+      return;
+    }
+
+    const syncSig = `${session.id}|${effectiveTmdbId ?? ''}|${correction?.title ?? ''}|${correction?.mediaType ?? ''}|${playRecords.length}`;
+    if (lastDeferredSyncSigRef.current === syncSig) return;
+    lastDeferredSyncSigRef.current = syncSig;
+
+    const enrichedMeta: PlayContextMeta = {
+      ...metaRef.current,
+      title: correction?.title || metaRef.current.title,
+      tmdbId: effectiveTmdbId ?? metaRef.current.tmdbId,
+      mediaType: correction?.mediaType || metaRef.current.mediaType,
+    };
+    const candidates = playRecords.filter((r) => r.id !== session.id);
+    if (candidates.length === 0) return;
+
+    let cancelled = false;
+    (async () => {
+      let synced = resolveSyncedResumeState({
+        session,
+        meta: enrichedMeta,
+        records: candidates,
+        lineId: activeLineIdRef.current,
+      });
+      if (!synced) {
+        const eps = getActiveEpisodes(session, activeLineIdRef.current);
+        const texts: Array<string | null | undefined> = [
+          enrichedMeta.title,
+          enrichedMeta.searchTitle,
+          session.title,
+          session.searchTitle,
+          ...(eps.length === 1 ? [eps[0]?.displayTitle, eps[0]?.name] : []),
+          ...candidates.flatMap((r) => [r.title, r.searchTitle]),
+        ];
+        const lookup = await buildSimplifiedTitleLookup(texts);
+        if (cancelled || deferredSyncAppliedRef.current || lookup.size === 0) return;
+        synced = resolveSyncedResumeState({
+          session,
+          meta: enrichedMeta,
+          records: candidates,
+          lineId: activeLineIdRef.current,
+          simplifiedLookup: lookup,
+        });
+      }
+      if (cancelled || deferredSyncAppliedRef.current || !synced) return;
+      const latest = mpvStateRef.current;
+      if (!latest.running || latest.sessionId !== session.id || latest.timePos >= 25) {
+        return;
+      }
+
+      deferredSyncAppliedRef.current = true;
+      if (Object.keys(synced.episodeProgressMap).length > 0) {
+        const merged = { ...episodeProgressRef.current, ...synced.episodeProgressMap };
+        episodeProgressRef.current = merged;
+        setEpisodeProgress(merged);
+      }
+
+      const curIdx = latest.episodeIndex ?? episodeIndexRef.current;
+      if (synced.episodeIndex !== curIdx) {
+        if (synced.label) {
+          showToast(`已同步上次观看进度（${synced.label}）`, 'info');
+        }
+        void startEpisode(synced.episodeIndex, {
+          startSec: synced.positionSec,
+          lineId: synced.lineId,
+          quality: isQuarkSession(session) ? activeQualityRef.current || undefined : undefined,
+        });
+      } else if (synced.positionSec >= 5) {
+        const targetPos =
+          latest.duration > 60 && synced.positionSec >= latest.duration - 15
+            ? 0
+            : synced.positionSec;
+        if (targetPos >= 5) {
+          void api.mpvSeek(targetPos, false).catch(() => {});
+          if (synced.label) {
+            void api.mpvShowOsd(`已同步上次观看进度 (${synced.label})`, 2500).catch(() => {});
+            showToast(`已同步上次观看进度（${synced.label}）`, 'info');
+          }
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    correction?.mediaType,
+    correction?.title,
+    effectiveTmdbId,
+    episodeIndex,
+    mpvState.episodeIndex,
+    mpvState.running,
+    mpvState.sessionId,
+    mpvState.timePos,
+    playRecords,
+    session,
+    showToast,
+    startEpisode,
+  ]);
 
   // Trigger episode advance dispatched by skip-outro detector (T3.3)
   useEffect(() => {
@@ -1236,7 +1427,19 @@ export const PlayPage: React.FC<PlayPageProps> = ({
       if (!session || lineId === activeLineId) return;
       const nextLine = session.lines.find((l) => l.id === lineId);
       if (!nextLine) return;
-      const nextIdx = Math.min(episodeIndex, Math.max(0, nextLine.episodes.length - 1));
+      const curEp = getActiveEpisodes(session, activeLineId)[episodeIndex];
+      let nextIdx = -1;
+      if (curEp?.episode != null) {
+        nextIdx = nextLine.episodes.findIndex(
+          (e) =>
+            e.episode === curEp.episode &&
+            e.isOva === curEp.isOva &&
+            (curEp.season == null || e.season == null || e.season === curEp.season)
+        );
+      }
+      if (nextIdx < 0) {
+        nextIdx = Math.min(episodeIndex, Math.max(0, nextLine.episodes.length - 1));
+      }
       const keepPos =
         mpvState.running && mpvState.sessionId === session.id && session.origin !== 'live'
           ? mpvState.timePos
@@ -1514,7 +1717,13 @@ export const PlayPage: React.FC<PlayPageProps> = ({
       streamUrl ||
       currentEpisode?.url ||
       (isQuark && proxyStats.port > 0
-        ? buildLocalStreamUrl(proxyStats.port, sessionId, episodeIndex, activeQuality || undefined)
+        ? buildLocalStreamUrl(
+            proxyStats.port,
+            sessionId,
+            episodeIndex,
+            activeQuality || undefined,
+            currentEpisode?.rawFid
+          )
         : '');
     if (!url) {
       showToast('播放流地址尚未就绪', 'info');
@@ -1948,6 +2157,18 @@ export const PlayPage: React.FC<PlayPageProps> = ({
               currentTimePos={isCurrentMpv ? mpvState.timePos : 0}
               onSwitchSession={(nextSess, preservePosSec, lineId) => {
                 putUnifiedSession(nextSess);
+                const nextLineId = lineId || nextSess.activeLineId;
+                const nextEps = getActiveEpisodes(nextSess, nextLineId);
+                const mappedIdx = findEpisodeIndexInList(nextEps, {
+                  episodeNumber: currentEpisode?.episode,
+                  seasonNumber: currentEpisode?.season,
+                  fallbackIndex: episodeIndex,
+                });
+                const savedPos =
+                  episodeProgress[String(episodeIndex)]?.positionSec ??
+                  meta.initialPositionSec ??
+                  0;
+                const effectivePos = preservePosSec > 3 ? preservePosSec : savedPos;
                 navigate({
                   name: 'play',
                   sessionId: nextSess.id,
@@ -1957,12 +2178,13 @@ export const PlayPage: React.FC<PlayPageProps> = ({
                     title: displayTitle,
                     sourceKind: nextSess.sourceKind,
                     sourceKey: nextSess.sourceKey,
-                    initialLineId: lineId || nextSess.activeLineId,
-                    initialEpisodeIndex: Math.min(
-                      episodeIndex,
-                      Math.max(0, getActiveEpisodes(nextSess, lineId || nextSess.activeLineId).length - 1)
-                    ),
-                    initialPositionSec: preservePosSec > 3 ? preservePosSec : 0,
+                    initialLineId: nextLineId,
+                    initialEpisodeIndex: mappedIdx,
+                    initialPositionSec: effectivePos > 3 ? effectivePos : 0,
+                    inheritedProgressJson:
+                      Object.keys(episodeProgress).length > 0
+                        ? JSON.stringify(episodeProgress)
+                        : meta.inheritedProgressJson,
                     autoStart: true,
                   },
                 });

@@ -252,11 +252,78 @@ impl MpvController {
             st.active_shader_scale = scale;
         }
         *self.shader_paths.lock() = paths.clone();
-        if self.process.lock().await.is_some() {
-            self.send_command(json!(["set_property", "glsl-shaders", paths]))
-                .await?;
+        if let Some(ref active) = *self.process.lock().await {
+            self.send_shader_pipeline_cmds(&active.cmd_tx, &paths)?;
         }
         self.emit_state();
+        Ok(())
+    }
+
+    /// Synchronize GPU FBO float precision, downscaling filter, and active `glsl-shaders` together.
+    ///
+    /// Multi-pass Anime4K/EASU/CNN shaders store signed derivatives and 4-channel features in
+    /// intermediate `//!SAVE` FBOs and often supersample above viewport dimensions (e.g. 1080p TV
+    /// live upscaled 2x -> downsampled into a windowed viewport), requiring `rgba16f` + `catmull_rom`
+    /// area-accurate downscaling when enabled while restoring the low-VRAM `rgb10_a2` + `bilinear`
+    /// baseline when turned off.
+    fn send_shader_pipeline_cmds(
+        &self,
+        tx: &mpsc::UnboundedSender<String>,
+        paths: &[String],
+    ) -> AppResult<()> {
+        if paths.is_empty() {
+            send_json_cmd(
+                tx,
+                self.next_id(),
+                json!(["set_property", "glsl-shaders", Vec::<String>::new()]),
+            )?;
+            let _ = send_json_cmd(
+                tx,
+                self.next_id(),
+                json!(["set_property", "fbo-format", "rgb10_a2"]),
+            );
+            let _ = send_json_cmd(
+                tx,
+                self.next_id(),
+                json!(["set_property", "scale", "bilinear"]),
+            );
+            let _ = send_json_cmd(
+                tx,
+                self.next_id(),
+                json!(["set_property", "dscale", "bilinear"]),
+            );
+            let _ = send_json_cmd(
+                tx,
+                self.next_id(),
+                json!(["set_property", "correct-downscaling", false]),
+            );
+        } else {
+            let _ = send_json_cmd(
+                tx,
+                self.next_id(),
+                json!(["set_property", "fbo-format", "rgba16f"]),
+            );
+            let _ = send_json_cmd(
+                tx,
+                self.next_id(),
+                json!(["set_property", "scale", "spline36"]),
+            );
+            let _ = send_json_cmd(
+                tx,
+                self.next_id(),
+                json!(["set_property", "dscale", "catmull_rom"]),
+            );
+            let _ = send_json_cmd(
+                tx,
+                self.next_id(),
+                json!(["set_property", "correct-downscaling", true]),
+            );
+            send_json_cmd(
+                tx,
+                self.next_id(),
+                json!(["set_property", "glsl-shaders", paths]),
+            )?;
+        }
         Ok(())
     }
 
@@ -518,11 +585,7 @@ impl MpvController {
         }
         let saved_shaders = self.shader_paths.lock().clone();
         if !saved_shaders.is_empty() {
-            let _ = send_json_cmd(
-                &cmd_tx,
-                self.next_id(),
-                json!(["set_property", "glsl-shaders", saved_shaders]),
-            );
+            let _ = self.send_shader_pipeline_cmds(&cmd_tx, &saved_shaders);
         }
         self.send_loadfile(&cmd_tx, opts)?;
         Ok(())

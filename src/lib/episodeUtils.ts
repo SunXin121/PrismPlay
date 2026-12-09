@@ -78,11 +78,20 @@ export function parseEpisodeProgressMap(
         const position = Number(rec.position ?? rec.positionSec ?? rec.play_time ?? 0);
         const duration = Number(rec.duration ?? rec.durationSec ?? rec.total_time ?? 0);
         if (Number.isFinite(position) && Number.isFinite(duration) && duration > 0) {
-          out[k] = {
+          const seasonVal = Number(rec.season);
+          const episodeVal = Number(rec.episode);
+          const entry: EpisodeProgressEntry = {
             positionSec: Math.max(0, position),
             durationSec: Math.max(1, duration),
             updatedAt: Number(rec.updatedAt ?? 0) || undefined,
           };
+          if (rec.season != null && Number.isFinite(seasonVal) && seasonVal > 0) {
+            entry.season = seasonVal;
+          }
+          if (rec.episode != null && Number.isFinite(episodeVal) && episodeVal >= 0) {
+            entry.episode = episodeVal;
+          }
+          out[k] = entry;
         }
       }
     }

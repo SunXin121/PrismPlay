@@ -239,7 +239,7 @@ pub fn run() {
 
             let quark = Arc::new(QuarkService::new(db.clone())?);
             let netdisk = Arc::new(NetDiskManager::new(db.clone(), quark.clone())?);
-            let pancheck = Arc::new(PancheckService::new()?);
+            let pancheck = Arc::new(PancheckService::new(db.clone())?);
             let iptv = Arc::new(IptvService::new()?);
             let web_live = Arc::new(WebLiveService::new()?);
             let cms = Arc::new(CmsService::new()?);

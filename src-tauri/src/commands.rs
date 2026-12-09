@@ -137,11 +137,17 @@ pub async fn quark_get_episode_qualities(
     state: State<'_, AppState>,
     session_id: String,
     episode_index: usize,
+    file_fid: Option<String>,
 ) -> AppResult<Vec<QuarkPlayUrlItem>> {
     let settings = state.db.load_settings()?;
-    let (_, saved_fid) = state
+    let (_, _, saved_fid) = state
         .quark
-        .ensure_episode_saved(&session_id, episode_index, &settings.quark)
+        .ensure_episode_saved_with_fid(
+            &session_id,
+            episode_index,
+            file_fid.as_deref(),
+            &settings.quark,
+        )
         .await?;
     state
         .quark
@@ -177,10 +183,12 @@ pub async fn quark_download_subtitle(
 // ─── Playback (Lazy-save → Proxy → MPV IPC) ──────────────────────────────────
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn play_quark_episode(
     state: State<'_, AppState>,
     session_id: String,
     episode_index: usize,
+    file_fid: Option<String>,
     quality: Option<String>,
     start_sec: Option<f64>,
     auto_load_subtitles: Option<bool>,
@@ -195,9 +203,14 @@ pub async fn play_quark_episode(
         .quark
         .resolve_session(&session_id, &settings.quark.cookie)
         .await?;
-    let (file, saved_fid) = state
+    let (raw_idx, file, saved_fid) = state
         .quark
-        .ensure_episode_saved(&session_id, episode_index, &settings.quark)
+        .ensure_episode_saved_with_fid(
+            &session_id,
+            episode_index,
+            file_fid.as_deref(),
+            &settings.quark,
+        )
         .await?;
 
     let qualities = state
@@ -218,16 +231,35 @@ pub async fn play_quark_episode(
         .or_else(|| qualities.first().map(|item| item.name.clone()))
         .unwrap_or_else(|| "原画".into());
 
-    // Download matched external subtitles (up to 3) if requested
+    // Download matched external subtitles (up to 3) if requested.
+    // Falls back to matching shared episode subtitles by (season, episode) when a multi-quality
+    // share groups several quality files for the same episode.
     let mut downloaded_subtitles = Vec::new();
     if auto_load_subtitles.unwrap_or(true) {
-        let matched: Vec<_> = session
+        let mut matched: Vec<_> = session
             .subtitles
             .iter()
             .filter(|s| s.matched_video_fid.as_deref() == Some(file.fid.as_str()))
             .take(3)
             .cloned()
             .collect();
+        if matched.is_empty() {
+            if let Some(target_ep) = file.episode {
+                matched = session
+                    .subtitles
+                    .iter()
+                    .filter(|s| {
+                        let ps = crate::filename::parse_video_filename(&s.name);
+                        ps.episode == Some(target_ep)
+                            && (ps.season.is_none()
+                                || file.season.is_none()
+                                || ps.season == file.season)
+                    })
+                    .take(3)
+                    .cloned()
+                    .collect();
+            }
+        }
         for sub in matched {
             if let Ok(path) = state
                 .quark
@@ -244,9 +276,12 @@ pub async fn play_quark_episode(
         }
     }
 
-    let stream_url = state
-        .proxy
-        .stream_url(&session_id, episode_index, Some(&active_quality));
+    let stream_url = state.proxy.stream_url_with_fid(
+        &session_id,
+        raw_idx,
+        Some(&active_quality),
+        Some(file.fid.as_str()),
+    );
 
     let title = display_title
         .filter(|s| !s.trim().is_empty())

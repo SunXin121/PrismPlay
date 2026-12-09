@@ -1,8 +1,8 @@
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
 use crate::filename::{
-    is_subtitle_file, is_video_file, match_subtitle_to_video, parse_video_filename,
-    sanitize_filename as sanitize_safe_filename, VideoMatchCandidate,
+    enrich_share_videos, is_subtitle_file, is_video_file, match_subtitle_to_video,
+    sanitize_filename as sanitize_safe_filename, ShareVideoInput, VideoMatchCandidate,
 };
 use crate::media_util::{decode_base58_json, encode_base58_json};
 use crate::models::{
@@ -432,24 +432,36 @@ impl QuarkService {
             .collect_share_items_recursive(&safe_cookie, &share.pwd_id, &stoken)
             .await?;
 
-        let mut videos: Vec<QuarkShareFile> = raw_items
+        let raw_videos: Vec<&RawShareItem> = raw_items
             .iter()
             .filter(|i| is_video_file(&i.file_name))
-            .map(|i| {
-                let parsed = parse_video_filename(&i.file_name);
-                QuarkShareFile {
-                    fid: i.fid.clone(),
-                    name: i.file_name.clone(),
-                    display_title: parsed.display_title,
-                    size: i.size,
-                    share_fid_token: i.share_fid_token.clone(),
-                    pdir_fid: i.pdir_fid.clone(),
-                    folder_path: i.folder_path.clone(),
-                    season: parsed.season,
-                    episode: parsed.episode,
-                    is_ova: parsed.is_ova,
-                    quality_tags: parsed.quality_tags,
-                }
+            .collect();
+
+        let video_inputs: Vec<ShareVideoInput> = raw_videos
+            .iter()
+            .map(|i| ShareVideoInput {
+                name: i.file_name.clone(),
+                folder_path: i.folder_path.clone(),
+                size: i.size,
+            })
+            .collect();
+        let enriched_videos = enrich_share_videos(&video_inputs);
+
+        let mut videos: Vec<QuarkShareFile> = raw_videos
+            .into_iter()
+            .zip(enriched_videos)
+            .map(|(i, parsed)| QuarkShareFile {
+                fid: i.fid.clone(),
+                name: i.file_name.clone(),
+                display_title: parsed.display_title,
+                size: i.size,
+                share_fid_token: i.share_fid_token.clone(),
+                pdir_fid: i.pdir_fid.clone(),
+                folder_path: i.folder_path.clone(),
+                season: parsed.season,
+                episode: parsed.episode,
+                is_ova: parsed.is_ova,
+                quality_tags: parsed.quality_tags,
             })
             .collect();
 
@@ -951,13 +963,42 @@ impl QuarkService {
         episode_index: usize,
         settings: &QuarkSettings,
     ) -> AppResult<(QuarkShareFile, String)> {
+        let (_, file, saved_fid) = self
+            .ensure_episode_saved_with_fid(session_id, episode_index, None, settings)
+            .await?;
+        Ok((file, saved_fid))
+    }
+
+    /// Resolve a Quark share file by exact `file_fid` when supplied (essential when multi-quality
+    /// shares are grouped into separate playback lines), falling back to `episode_index`.
+    /// Returns `(raw_file_index, file, saved_fid)`.
+    pub(crate) async fn ensure_episode_saved_with_fid(
+        &self,
+        session_id: &str,
+        episode_index: usize,
+        file_fid: Option<&str>,
+        settings: &QuarkSettings,
+    ) -> AppResult<(usize, QuarkShareFile, String)> {
         let cookie = assert_cookie_safe(&settings.cookie)?;
         let session = self.resolve_session(session_id, &cookie).await?;
-        let file = session
-            .files
-            .get(episode_index)
-            .cloned()
-            .ok_or_else(|| AppError::msg("指定的剧集不存在"))?;
+        let target_fid = file_fid.map(str::trim).filter(|s| !s.is_empty());
+        let (raw_idx, file) = if let Some(fid) = target_fid {
+            session
+                .files
+                .iter()
+                .enumerate()
+                .find(|(_, f)| f.fid == fid)
+                .map(|(i, f)| (i, f.clone()))
+                .or_else(|| session.files.get(episode_index).cloned().map(|f| (episode_index, f)))
+                .ok_or_else(|| AppError::msg("指定的剧集不存在"))?
+        } else {
+            session
+                .files
+                .get(episode_index)
+                .cloned()
+                .map(|f| (episode_index, f))
+                .ok_or_else(|| AppError::msg("指定的剧集不存在"))?
+        };
 
         let saved_fid = self
             .ensure_saved_single_item(
@@ -970,7 +1011,7 @@ impl QuarkService {
             )
             .await?;
 
-        Ok((file, saved_fid))
+        Ok((raw_idx, file, saved_fid))
     }
 
     pub async fn fetch_play_urls_direct(

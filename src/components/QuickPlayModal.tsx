@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -91,13 +92,28 @@ export const QuickPlayModal: React.FC = () => {
         targetUrl,
         passcode.trim() || detectedNetdisk?.passcode || '',
         detectedNetdisk?.provider,
-        true
+        true,
+        title.trim() || rawInput.trim() || undefined
       );
       setCheckResult(res);
-      showToast(
-        res.valid ? `链接有效（${res.cloudType}）` : `链接无效：${res.reason || '已失效'}`,
-        res.valid ? 'success' : 'error'
-      );
+      if (!res.valid) {
+        showToast(`链接无效：${res.reason || '已失效'}`, 'error');
+      } else if (res.contentStatus === 'incomplete') {
+        const epText =
+          res.episodeCount != null && res.episodeCount > 0 ? `，实有 ${res.episodeCount} 集` : '';
+        showToast(`链接有效但内容不全：${res.missingSummary || '存在缺集'}${epText}`, 'info');
+      } else {
+        const isSingleMovie = res.episodeCount === 1 && !res.episodeRange;
+        const epText =
+          res.episodeCount != null && res.episodeCount > 0
+            ? isSingleMovie
+              ? (res.versionCount ?? 1) > 1
+                ? ` · 1部 (${res.versionCount}画质)`
+                : ''
+              : ` · ${res.episodeCount}${res.truncated ? '+' : ''}集${(res.versionCount ?? 1) > 1 ? ` (${res.versionCount}画质)` : ''}`
+            : '';
+        showToast(`链接有效（${res.cloudType}${epText}）`, 'success');
+      }
     } catch (e) {
       showToast(getErrorMessage(e, '验活失败'), 'error');
     } finally {
@@ -246,17 +262,44 @@ export const QuickPlayModal: React.FC = () => {
                 {checkResult && (
                   <span
                     className={`px-2 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 ${
-                      checkResult.valid
-                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
-                        : 'bg-red-500/15 text-red-500'
+                      !checkResult.valid
+                        ? 'bg-red-500/15 text-red-500'
+                        : checkResult.contentStatus === 'incomplete'
+                          ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                          : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
                     }`}
+                    title={
+                      [
+                        checkResult.episodeRange ? `范围: ${checkResult.episodeRange}` : '',
+                        checkResult.missingSummary ? `缺失: ${checkResult.missingSummary}` : '',
+                        checkResult.videoFileCount != null && (checkResult.versionCount ?? 1) > 1
+                          ? `共 ${checkResult.videoFileCount} 个视频（${checkResult.versionCount} 个版本）`
+                          : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' | ') || undefined
+                    }
                   >
-                    {checkResult.valid ? (
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                    ) : (
+                    {!checkResult.valid ? (
                       <XCircle className="w-3.5 h-3.5" />
+                    ) : checkResult.contentStatus === 'incomplete' ? (
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                    ) : (
+                      <CheckCircle2 className="w-3.5 h-3.5" />
                     )}
-                    {checkResult.valid ? '有效' : checkResult.reason || '已失效'}
+                    {!checkResult.valid
+                      ? checkResult.reason || '已失效'
+                      : checkResult.contentStatus === 'incomplete'
+                        ? `${checkResult.missingSummary || '内容不全'}${checkResult.episodeCount != null && checkResult.episodeCount > 0 ? ` · ${checkResult.episodeCount}集` : ''}`
+                        : `有效${
+                            checkResult.episodeCount != null && checkResult.episodeCount > 0
+                              ? checkResult.episodeCount === 1 && !checkResult.episodeRange
+                                ? (checkResult.versionCount ?? 1) > 1
+                                  ? ` · 1部/${checkResult.versionCount}画质`
+                                  : ''
+                                : ` · ${checkResult.episodeCount}${checkResult.truncated ? '+' : ''}集${(checkResult.versionCount ?? 1) > 1 ? `/${checkResult.versionCount}画质` : ''}`
+                              : ''
+                          }`}
                   </span>
                 )}
               </div>
