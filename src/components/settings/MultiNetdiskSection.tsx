@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, CheckSquare, Database, Loader2, RefreshCw, Trash2 } from 'lucide-react';
 import { BatchActionBar } from '@/components/BatchActionBar';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { useBatchSelection } from '@/hooks/useBatchSelection';
 import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
 import { formatBytes, formatRelativeTime } from '@/lib/format';
 import { useApp } from '@/store/appStore';
@@ -23,8 +24,6 @@ export const MultiNetdiskSection: React.FC<SettingsSectionProps> = ({
   const { showToast } = useApp();
   const [ucFiles, setUcFiles] = useState<NetdiskSavedFileRecord[]>([]);
   const [loadingUcFiles, setLoadingUcFiles] = useState(false);
-  const [ucBatchMode, setUcBatchMode] = useState(false);
-  const [selectedUcFids, setSelectedUcFids] = useState<Set<string>>(() => new Set());
   const [deletingUcFiles, setDeletingUcFiles] = useState(false);
   const [ucConfirmAction, setUcConfirmAction] = useState<'selected' | 'all' | null>(null);
 
@@ -60,20 +59,18 @@ export const MultiNetdiskSection: React.FC<SettingsSectionProps> = ({
   const ucTotalBytes = ucFiles.reduce((acc, f) => acc + f.size, 0);
 
   const ucFileIds = useMemo(() => ucFiles.map((f) => f.savedFid), [ucFiles]);
-
-  useEffect(() => {
-    if (selectedUcFids.size === 0) return;
-    const valid = new Set(ucFileIds);
-    setSelectedUcFids((prev) => {
-      let changed = false;
-      const next = new Set<string>();
-      for (const id of prev) {
-        if (valid.has(id)) next.add(id);
-        else changed = true;
-      }
-      return changed ? next : prev;
-    });
-  }, [ucFileIds, selectedUcFids.size]);
+  const ucBatch = useBatchSelection(ucFileIds);
+  const {
+    batchMode: ucBatchMode,
+    selectedKeys: selectedUcFids,
+    allVisibleSelected: allUcSelected,
+    toggleSelect: toggleUcFid,
+    toggleSelectAll: handleToggleSelectAllUc,
+    invertSelection: handleInvertSelectUc,
+    clearSelection: clearUcSelection,
+    enterBatchMode: enterUcBatchMode,
+    exitBatchMode: exitUcBatchMode,
+  } = ucBatch;
 
   const selectedUcFiles = useMemo(
     () => ucFiles.filter((f) => selectedUcFids.has(f.savedFid)),
@@ -83,36 +80,6 @@ export const MultiNetdiskSection: React.FC<SettingsSectionProps> = ({
     () => selectedUcFiles.reduce((acc, f) => acc + f.size, 0),
     [selectedUcFiles]
   );
-  const allUcSelected =
-    ucFileIds.length > 0 && ucFileIds.every((id) => selectedUcFids.has(id));
-
-  const exitUcBatchMode = useCallback(() => {
-    setUcBatchMode(false);
-    setSelectedUcFids(new Set());
-  }, []);
-
-  const toggleUcFid = useCallback((fid: string) => {
-    setSelectedUcFids((prev) => {
-      const next = new Set(prev);
-      if (next.has(fid)) next.delete(fid);
-      else next.add(fid);
-      return next;
-    });
-  }, []);
-
-  const handleToggleSelectAllUc = useCallback(() => {
-    setSelectedUcFids(allUcSelected ? new Set() : new Set(ucFileIds));
-  }, [allUcSelected, ucFileIds]);
-
-  const handleInvertSelectUc = useCallback(() => {
-    setSelectedUcFids((prev) => {
-      const next = new Set<string>();
-      for (const id of ucFileIds) {
-        if (!prev.has(id)) next.add(id);
-      }
-      return next;
-    });
-  }, [ucFileIds]);
 
   const handleConfirmUcDelete = async () => {
     const isAll = ucConfirmAction === 'all';
@@ -128,7 +95,7 @@ export const MultiNetdiskSection: React.FC<SettingsSectionProps> = ({
       if (isAll) {
         exitUcBatchMode();
       } else {
-        setSelectedUcFids(new Set());
+        clearUcSelection();
       }
       setUcConfirmAction(null);
       showToast(
@@ -322,7 +289,7 @@ export const MultiNetdiskSection: React.FC<SettingsSectionProps> = ({
           <button
             type="button"
             disabled={deletingUcFiles || (ucFiles.length === 0 && !ucBatchMode)}
-            onClick={() => (ucBatchMode ? exitUcBatchMode() : setUcBatchMode(true))}
+            onClick={() => (ucBatchMode ? exitUcBatchMode() : enterUcBatchMode())}
             className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors disabled:opacity-40 ${
               ucBatchMode
                 ? 'bg-brand-500/15 text-brand-700 dark:text-brand-300 border-brand-500/40'
@@ -362,7 +329,7 @@ export const MultiNetdiskSection: React.FC<SettingsSectionProps> = ({
             allSelected={allUcSelected}
             onToggleSelectAll={handleToggleSelectAllUc}
             onInvertSelection={handleInvertSelectUc}
-            onClearSelection={() => setSelectedUcFids(new Set())}
+            onClearSelection={clearUcSelection}
             onExit={exitUcBatchMode}
             busy={deletingUcFiles}
             hint={selectedUcFiles.length > 0 ? `约 ${formatBytes(selectedUcBytes)}` : undefined}

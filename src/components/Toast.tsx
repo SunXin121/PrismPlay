@@ -1,14 +1,18 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import { CheckCircle2, Info, X, XCircle } from 'lucide-react';
+import { Z_LAYERS } from '@/lib/zIndex';
 import { useToastActions, useToasts } from '@/store/appStore';
 
 export const ToastContainer: React.FC = () => {
   const toasts = useToasts();
   const { dismissToast } = useToastActions();
-  if (toasts.length === 0) return null;
+  if (toasts.length === 0 || typeof document === 'undefined') return null;
 
-  return (
-    <div className="fixed bottom-5 right-5 z-[100] flex flex-col gap-2 max-w-sm pointer-events-none">
+  return createPortal(
+    <div
+      className={`fixed bottom-5 right-5 ${Z_LAYERS.TOAST} flex flex-col gap-2 max-w-sm pointer-events-none`}
+    >
       {toasts.map((t) => {
         const icon =
           t.type === 'success' ? (
@@ -42,6 +46,7 @@ export const ToastContainer: React.FC = () => {
           </div>
         );
       })}
-    </div>
+    </div>,
+    document.body
   );
 };

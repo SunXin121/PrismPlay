@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, FolderHeart, Loader2, RefreshCw, Settings } from 'lucide-react';
+import { BackToTopButton } from '@/components/BackToTopButton';
 import { BangumiScheduleTimeline } from '@/components/BangumiScheduleTimeline';
 import { CapsuleSwitch } from '@/components/CapsuleSwitch';
 import {
@@ -1094,6 +1095,8 @@ export const DiscoverPage: React.FC<DiscoverPageProps> = ({ category, initialVie
           )}
         </>
       )}
+
+      <BackToTopButton />
     </div>
   );
 };

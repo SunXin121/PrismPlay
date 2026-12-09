@@ -1,6 +1,8 @@
 import React, { useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
+import { useStackedEscape } from '@/components/Modal';
+import { Z_LAYERS } from '@/lib/zIndex';
 
 export interface DrawerProps {
   open: boolean;
@@ -23,19 +25,16 @@ export const Drawer: React.FC<DrawerProps> = ({
   footer,
   children,
 }) => {
+  useStackedEscape(open, onClose);
+
   useEffect(() => {
     if (!open) return;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
     return () => {
       document.body.style.overflow = prevOverflow;
-      window.removeEventListener('keydown', onKey);
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
@@ -57,7 +56,7 @@ export const Drawer: React.FC<DrawerProps> = ({
     <div
       role="dialog"
       aria-modal="true"
-      className={`fixed inset-0 z-[1400] flex ${containerAlign} bg-black/55 backdrop-blur-sm animate-fade-in`}
+      className={`fixed inset-0 ${Z_LAYERS.DRAWER} flex ${containerAlign} bg-black/55 backdrop-blur-sm animate-fade-in`}
       onClick={onClose}
     >
       <div

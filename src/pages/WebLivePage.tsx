@@ -14,6 +14,7 @@ import { BatchActionBar } from '@/components/BatchActionBar';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { EmbeddedPlayerOverlay } from '@/components/EmbeddedPlayerOverlay';
 import { Select } from '@/components/Select';
+import { useBatchSelection } from '@/hooks/useBatchSelection';
 import { useImmersivePlayer } from '@/hooks/useImmersivePlayer';
 import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
 import { buildLivePlayRecord } from '@/lib/playRecordService';
@@ -62,8 +63,6 @@ export const WebLivePage: React.FC<WebLivePageProps> = ({ initialPlatform, initi
   const [launching, setLaunching] = useState(false);
   const [launchError, setLaunchError] = useState<string | null>(null);
   const [refreshingAll, setRefreshingAll] = useState(false);
-  const [batchMode, setBatchMode] = useState(false);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [batchBusy, setBatchBusy] = useState(false);
   const [confirmBatchDeleteOpen, setConfirmBatchDeleteOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -83,17 +82,6 @@ export const WebLivePage: React.FC<WebLivePageProps> = ({ initialPlatform, initi
     try {
       const enabled = (await api.webLiveListSources()).filter((r) => r.enabled);
       setRooms(enabled);
-      const existing = new Set(enabled.map((r) => r.id));
-      setSelectedIds((prev) => {
-        if (prev.size === 0) return prev;
-        let changed = false;
-        const next = new Set<string>();
-        for (const id of prev) {
-          if (existing.has(id)) next.add(id);
-          else changed = true;
-        }
-        return changed ? next : prev;
-      });
     } catch {
       // ignore
     }
@@ -221,59 +209,30 @@ export const WebLivePage: React.FC<WebLivePageProps> = ({ initialPlatform, initi
     return rooms.filter((r) => r.platform === platformFilter);
   }, [rooms, platformFilter]);
 
+  const allRoomIds = useMemo(() => rooms.map((r) => r.id), [rooms]);
   const visibleRoomIds = useMemo(() => visibleRooms.map((r) => r.id), [visibleRooms]);
+
+  const batch = useBatchSelection(visibleRoomIds, allRoomIds);
+  const {
+    batchMode,
+    selectedKeys: selectedIds,
+    allVisibleSelected,
+    toggleSelect: toggleSelectId,
+    toggleSelectAll: handleToggleSelectAll,
+    invertSelection: handleInvertSelection,
+    clearSelection: handleClearSelection,
+    unselectMany,
+    enterBatchMode,
+    exitBatchMode,
+  } = batch;
 
   const selectedVisibleRooms = useMemo(
     () => visibleRooms.filter((r) => selectedIds.has(r.id)),
     [visibleRooms, selectedIds]
   );
 
-  const allVisibleSelected =
-    visibleRooms.length > 0 && selectedVisibleRooms.length === visibleRooms.length;
-
-  const toggleSelectId = (id: string) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  };
-
-  const handleToggleSelectAll = () => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (allVisibleSelected) {
-        for (const id of visibleRoomIds) next.delete(id);
-      } else {
-        for (const id of visibleRoomIds) next.add(id);
-      }
-      return next;
-    });
-  };
-
-  const handleInvertSelection = () => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      for (const id of visibleRoomIds) {
-        if (next.has(id)) next.delete(id);
-        else next.add(id);
-      }
-      return next;
-    });
-  };
-
-  const handleClearSelection = () => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      for (const id of visibleRoomIds) next.delete(id);
-      return next;
-    });
-  };
-
   const handleExitBatch = () => {
-    setBatchMode(false);
-    setSelectedIds(new Set());
+    exitBatchMode();
     setConfirmBatchDeleteOpen(false);
   };
 
@@ -295,11 +254,7 @@ export const WebLivePage: React.FC<WebLivePageProps> = ({ initialPlatform, initi
         }
       }
       if (succeeded.length > 0) {
-        setSelectedIds((prev) => {
-          const next = new Set(prev);
-          for (const id of succeeded) next.delete(id);
-          return next;
-        });
+        unselectMany(succeeded);
       }
       if (failed === 0) {
         showToast(
@@ -340,16 +295,12 @@ export const WebLivePage: React.FC<WebLivePageProps> = ({ initialPlatform, initi
           for (const id of succeeded) delete next[id];
           return next;
         });
-        setSelectedIds((prev) => {
-          const next = new Set(prev);
-          for (const id of succeeded) next.delete(id);
-          return next;
-        });
+        unselectMany(succeeded);
       }
       await loadRooms();
       setConfirmBatchDeleteOpen(false);
       if (failed === 0 && succeeded.length >= visibleRooms.length) {
-        setBatchMode(false);
+        exitBatchMode();
       }
       if (failed === 0) {
         showToast(`已移除 ${succeeded.length} 个直播间`, 'info');
@@ -578,8 +529,7 @@ export const WebLivePage: React.FC<WebLivePageProps> = ({ initialPlatform, initi
                   if (batchMode) {
                     handleExitBatch();
                   } else {
-                    setBatchMode(true);
-                    setSelectedIds(new Set());
+                    enterBatchMode();
                   }
                 }}
                 className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-xl text-xs font-medium border transition-colors disabled:opacity-45 ${

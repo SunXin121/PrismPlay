@@ -1,6 +1,6 @@
-import React, { useEffect, useMemo } from 'react';
-import { createPortal } from 'react-dom';
+import React, { useMemo } from 'react';
 import { Copy, Film, Loader2, Play, PlayCircle, X } from 'lucide-react';
+import { Modal } from '@/components/Modal';
 import { useApp } from '@/store/appStore';
 import type { DoubanTrailer, TmdbVideoItem } from '@/types';
 
@@ -38,15 +38,6 @@ export const TrailerPickerDialog: React.FC<TrailerPickerDialogProps> = ({
 }) => {
   const { showToast, openDirectUrlAndPlay } = useApp();
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
-
   const trailers = useMemo<UnifiedTrailer[]>(() => {
     const out: UnifiedTrailer[] = [];
     for (const dt of doubanTrailers) {
@@ -78,17 +69,13 @@ export const TrailerPickerDialog: React.FC<TrailerPickerDialogProps> = ({
     return out;
   }, [doubanTrailers, tmdbVideos]);
 
-  if (!open || typeof document === 'undefined') return null;
-
-  return createPortal(
-    <div
-      onClick={onClose}
-      className="fixed inset-0 z-[10000] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm p-0 sm:p-4 animate-fade-in"
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      backdropClassName="items-end sm:items-center justify-center p-0 sm:p-4 bg-black/60"
+      panelClassName="sm:max-w-2xl max-h-[85vh] overflow-hidden rounded-t-2xl sm:rounded-2xl flex flex-col"
     >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="w-full sm:max-w-2xl max-h-[85vh] overflow-hidden rounded-t-2xl sm:rounded-2xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 shadow-2xl flex flex-col"
-      >
         <div className="flex items-start justify-between gap-4 border-b border-gray-200 dark:border-gray-800 px-5 py-4">
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 text-xs text-brand-600 dark:text-brand-400 font-semibold mb-0.5">
@@ -203,8 +190,6 @@ export const TrailerPickerDialog: React.FC<TrailerPickerDialogProps> = ({
             ))
           )}
         </div>
-      </div>
-    </div>,
-    document.body
+    </Modal>
   );
 };

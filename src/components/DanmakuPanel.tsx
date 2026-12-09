@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { BatchActionBar } from '@/components/BatchActionBar';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { useBatchSelection } from '@/hooks/useBatchSelection';
 import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
 import { autoMatchAndLoadDanmaku } from '@/lib/danmakuService';
 import { pickOpenFile, pickSaveFile } from '@/lib/tauri';
@@ -80,11 +81,24 @@ export const DanmakuPanel: React.FC<DanmakuPanelProps> = ({
   const [importingXml, setImportingXml] = useState(false);
   const [importFilterText, setImportFilterText] = useState('');
   const [showFilterImport, setShowFilterImport] = useState(false);
-  const [filterBatchMode, setFilterBatchMode] = useState(false);
-  const [selectedRuleIds, setSelectedRuleIds] = useState<Set<number>>(new Set());
   const [filterBatchBusy, setFilterBatchBusy] = useState(false);
   const [confirmDeleteRulesOpen, setConfirmDeleteRulesOpen] = useState(false);
   const [confirmClearRulesOpen, setConfirmClearRulesOpen] = useState(false);
+
+  const ruleIds = useMemo(() => rules.map((r) => r.id), [rules]);
+  const ruleBatch = useBatchSelection(ruleIds);
+  const {
+    batchMode: filterBatchMode,
+    selectedKeys: selectedRuleIds,
+    allVisibleSelected: allRulesSelected,
+    toggleSelect: toggleSelectRule,
+    toggleSelectAll: handleToggleSelectAllRules,
+    invertSelection: handleInvertRuleSelection,
+    clearSelection: clearRuleSelection,
+    unselectMany: unselectRuleIds,
+    enterBatchMode: enterRuleBatch,
+    exitBatchMode: exitRuleBatch,
+  } = ruleBatch;
 
   const handleImportLocalXml = async () => {
     if (!isTauriRuntime()) return;
@@ -156,17 +170,6 @@ export const DanmakuPanel: React.FC<DanmakuPanelProps> = ({
     try {
       const list = await api.danmakuListFilters();
       setRules(list);
-      const existing = new Set(list.map((r) => r.id));
-      setSelectedRuleIds((prev) => {
-        if (prev.size === 0) return prev;
-        let changed = false;
-        const next = new Set<number>();
-        for (const id of prev) {
-          if (existing.has(id)) next.add(id);
-          else changed = true;
-        }
-        return changed ? next : prev;
-      });
     } catch {
       // ignore
     }
@@ -339,12 +342,7 @@ export const DanmakuPanel: React.FC<DanmakuPanelProps> = ({
   const handleDeleteRule = async (id: number) => {
     try {
       await api.danmakuDeleteFilter(id);
-      setSelectedRuleIds((prev) => {
-        if (!prev.has(id)) return prev;
-        const next = new Set(prev);
-        next.delete(id);
-        return next;
-      });
+      unselectRuleIds([id]);
       await loadRules();
       if (loadedInfo) await reloadCurrentDanmaku();
     } catch (err) {
@@ -364,38 +362,9 @@ export const DanmakuPanel: React.FC<DanmakuPanelProps> = ({
     () => selectedRules.filter((r) => r.enabled),
     [selectedRules]
   );
-  const allRulesSelected = rules.length > 0 && selectedRules.length === rules.length;
-
-  const toggleSelectRule = (id: number) => {
-    setSelectedRuleIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  };
-
-  const handleToggleSelectAllRules = () => {
-    if (allRulesSelected) {
-      setSelectedRuleIds(new Set());
-    } else {
-      setSelectedRuleIds(new Set(rules.map((r) => r.id)));
-    }
-  };
-
-  const handleInvertRuleSelection = () => {
-    setSelectedRuleIds((prev) => {
-      const next = new Set<number>();
-      for (const r of rules) {
-        if (!prev.has(r.id)) next.add(r.id);
-      }
-      return next;
-    });
-  };
 
   const handleExitRuleBatch = () => {
-    setFilterBatchMode(false);
-    setSelectedRuleIds(new Set());
+    exitRuleBatch();
     setConfirmDeleteRulesOpen(false);
     setConfirmClearRulesOpen(false);
   };
@@ -420,11 +389,7 @@ export const DanmakuPanel: React.FC<DanmakuPanelProps> = ({
         await reloadCurrentDanmaku();
       }
       if (succeeded.length > 0) {
-        setSelectedRuleIds((prev) => {
-          const next = new Set(prev);
-          for (const id of succeeded) next.delete(id);
-          return next;
-        });
+        unselectRuleIds(succeeded);
       }
       const label = enabled ? '启用' : '禁用';
       if (failed === 0) {
@@ -459,15 +424,11 @@ export const DanmakuPanel: React.FC<DanmakuPanelProps> = ({
         await reloadCurrentDanmaku();
       }
       if (succeeded.length > 0) {
-        setSelectedRuleIds((prev) => {
-          const next = new Set(prev);
-          for (const id of succeeded) next.delete(id);
-          return next;
-        });
+        unselectRuleIds(succeeded);
       }
       setConfirmDeleteRulesOpen(false);
       if (failed === 0 && succeeded.length >= rules.length) {
-        setFilterBatchMode(false);
+        exitRuleBatch();
       }
       if (failed === 0) {
         showToast(`已删除 ${succeeded.length} 条屏蔽规则`, 'info');
@@ -501,15 +462,11 @@ export const DanmakuPanel: React.FC<DanmakuPanelProps> = ({
         await reloadCurrentDanmaku();
       }
       if (succeeded.length > 0) {
-        setSelectedRuleIds((prev) => {
-          const next = new Set(prev);
-          for (const id of succeeded) next.delete(id);
-          return next;
-        });
+        unselectRuleIds(succeeded);
       }
       setConfirmClearRulesOpen(false);
       if (failed === 0) {
-        setFilterBatchMode(false);
+        exitRuleBatch();
         showToast(`已清空全部 ${succeeded.length} 条屏蔽规则`, 'info');
       } else if (succeeded.length === 0) {
         showToast(`清空规则失败（${failed} 条）`, 'error');
@@ -841,8 +798,7 @@ export const DanmakuPanel: React.FC<DanmakuPanelProps> = ({
                       if (filterBatchMode) {
                         handleExitRuleBatch();
                       } else {
-                        setFilterBatchMode(true);
-                        setSelectedRuleIds(new Set());
+                        enterRuleBatch();
                       }
                     }}
                     className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] border transition-colors disabled:opacity-45 ${
@@ -914,7 +870,7 @@ export const DanmakuPanel: React.FC<DanmakuPanelProps> = ({
               allSelected={allRulesSelected}
               onToggleSelectAll={handleToggleSelectAllRules}
               onInvertSelection={handleInvertRuleSelection}
-              onClearSelection={() => setSelectedRuleIds(new Set())}
+              onClearSelection={clearRuleSelection}
               onExit={handleExitRuleBatch}
               busy={filterBatchBusy}
             >

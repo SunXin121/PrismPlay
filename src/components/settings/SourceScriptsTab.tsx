@@ -21,6 +21,8 @@ import {
 } from 'lucide-react';
 import { BatchActionBar } from '@/components/BatchActionBar';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { Modal } from '@/components/Modal';
+import { useBatchSelection } from '@/hooks/useBatchSelection';
 import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
 import { useApp } from '@/store/appStore';
 import type {
@@ -173,8 +175,6 @@ export const SourceScriptsTab: React.FC = () => {
   const [deleting, setDeleting] = useState(false);
 
   // Multi-select batch state
-  const [batchMode, setBatchMode] = useState(false);
-  const [selectedBatchIds, setSelectedBatchIds] = useState<Set<string>>(() => new Set());
   const [batchBusy, setBatchBusy] = useState(false);
   const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
 
@@ -244,55 +244,24 @@ export const SourceScriptsTab: React.FC = () => {
   }, [loadScripts]);
 
   const scriptIds = useMemo(() => scripts.map((s) => s.id), [scripts]);
-
-  useEffect(() => {
-    if (selectedBatchIds.size === 0) return;
-    const valid = new Set(scriptIds);
-    setSelectedBatchIds((prev) => {
-      let changed = false;
-      const next = new Set<string>();
-      for (const id of prev) {
-        if (valid.has(id)) next.add(id);
-        else changed = true;
-      }
-      return changed ? next : prev;
-    });
-  }, [scriptIds, selectedBatchIds.size]);
+  const batch = useBatchSelection(scriptIds);
+  const {
+    batchMode,
+    selectedKeys: selectedBatchIds,
+    allVisibleSelected: allBatchSelected,
+    toggleSelect: toggleBatchId,
+    toggleSelectAll: handleToggleSelectAll,
+    invertSelection: handleInvertSelection,
+    clearSelection: clearBatchSelection,
+    unselectMany: unselectBatchIds,
+    enterBatchMode,
+    exitBatchMode,
+  } = batch;
 
   const selectedBatchScripts = useMemo(
     () => scripts.filter((s) => selectedBatchIds.has(s.id)),
     [scripts, selectedBatchIds]
   );
-  const allBatchSelected =
-    scriptIds.length > 0 && scriptIds.every((id) => selectedBatchIds.has(id));
-
-  const exitBatchMode = useCallback(() => {
-    setBatchMode(false);
-    setSelectedBatchIds(new Set());
-  }, []);
-
-  const toggleBatchId = useCallback((id: string) => {
-    setSelectedBatchIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }, []);
-
-  const handleToggleSelectAll = useCallback(() => {
-    setSelectedBatchIds(allBatchSelected ? new Set() : new Set(scriptIds));
-  }, [allBatchSelected, scriptIds]);
-
-  const handleInvertSelection = useCallback(() => {
-    setSelectedBatchIds((prev) => {
-      const next = new Set<string>();
-      for (const id of scriptIds) {
-        if (!prev.has(id)) next.add(id);
-      }
-      return next;
-    });
-  }, [scriptIds]);
 
   const handleBatchSetEnabled = async (targetEnabled: boolean) => {
     if (selectedBatchScripts.length === 0) return;
@@ -302,7 +271,7 @@ export const SourceScriptsTab: React.FC = () => {
       .map((s) => s.id);
     const verb = targetEnabled ? '启用' : '停用';
     if (toToggle.length === 0) {
-      setSelectedBatchIds(new Set());
+      clearBatchSelection();
       showToast(`所选 ${selectedBatchScripts.length} 个脚本已全部${verb}`, 'info');
       return;
     }
@@ -322,8 +291,7 @@ export const SourceScriptsTab: React.FC = () => {
       }
       await loadScripts();
       await refreshSourceMeta();
-      const okSet = new Set(succeeded);
-      setSelectedBatchIds((prev) => new Set([...prev].filter((id) => !okSet.has(id))));
+      unselectBatchIds(succeeded);
       const alreadyNote = alreadyIds.length > 0 ? `（${alreadyIds.length} 个原本已${verb}）` : '';
       showToast(
         `批量${verb}完成：已${verb} ${toggledCount} 个${alreadyNote}${failed > 0 ? `，失败 ${failed} 个` : ''}`,
@@ -376,7 +344,7 @@ export const SourceScriptsTab: React.FC = () => {
       }
       await loadScripts();
       await refreshSourceMeta();
-      setSelectedBatchIds((prev) => new Set([...prev].filter((id) => !okSet.has(id))));
+      unselectBatchIds(succeeded);
       showToast(
         `批量删除完成：成功 ${succeeded.length} 个${failed > 0 ? `，失败 ${failed} 个` : ''}`,
         failed > 0 ? (succeeded.length > 0 ? 'info' : 'error') : 'success'
@@ -743,7 +711,7 @@ export const SourceScriptsTab: React.FC = () => {
             <button
               type="button"
               disabled={scripts.length === 0 && !batchMode}
-              onClick={() => (batchMode ? exitBatchMode() : setBatchMode(true))}
+              onClick={() => (batchMode ? exitBatchMode() : enterBatchMode())}
               className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border transition-colors disabled:opacity-45 ${
                 batchMode
                   ? 'bg-brand-500/15 text-brand-700 dark:text-brand-300 border-brand-500/40'
@@ -763,7 +731,7 @@ export const SourceScriptsTab: React.FC = () => {
               allSelected={allBatchSelected}
               onToggleSelectAll={handleToggleSelectAll}
               onInvertSelection={handleInvertSelection}
-              onClearSelection={() => setSelectedBatchIds(new Set())}
+              onClearSelection={clearBatchSelection}
               onExit={exitBatchMode}
               busy={batchBusy}
             >
@@ -1387,16 +1355,13 @@ export const SourceScriptsTab: React.FC = () => {
       </div>
 
       {/* Import Modal */}
-      {importOpen && (
-        <div
-          className="fixed inset-0 z-[1400] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
-          onClick={() => !importing && setImportOpen(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-2xl rounded-2xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 shadow-2xl p-5 space-y-4"
-          >
-            <div className="flex items-center justify-between">
+      <Modal
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        disableDismiss={importing}
+        panelClassName="max-w-2xl p-5 space-y-4"
+      >
+        <div className="flex items-center justify-between">
               <div>
                 <h3 className="text-sm sm:text-base font-bold">导入视频源脚本 JSON</h3>
                 <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
@@ -1452,9 +1417,7 @@ export const SourceScriptsTab: React.FC = () => {
                 确认导入
               </button>
             </div>
-          </div>
-        </div>
-      )}
+      </Modal>
 
       {/* Delete Confirm */}
       <ConfirmDialog

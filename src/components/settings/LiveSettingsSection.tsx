@@ -13,6 +13,7 @@ import {
 import { BatchActionBar } from '@/components/BatchActionBar';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Select } from '@/components/Select';
+import { useBatchSelection } from '@/hooks/useBatchSelection';
 import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
 import { formatRelativeTime } from '@/lib/format';
 import { useApp } from '@/store/appStore';
@@ -69,8 +70,6 @@ export const LiveSettingsSection: React.FC<SettingsSectionProps> = ({ draft, set
   const [togglingIptvKey, setTogglingIptvKey] = useState<string | null>(null);
 
   // IPTV multi-select batch state
-  const [iptvBatchMode, setIptvBatchMode] = useState(false);
-  const [selectedIptvKeys, setSelectedIptvKeys] = useState<Set<string>>(() => new Set());
   const [iptvBatchBusy, setIptvBatchBusy] = useState(false);
   const [iptvRefreshProgress, setIptvRefreshProgress] = useState<{
     completed: number;
@@ -79,8 +78,6 @@ export const LiveSettingsSection: React.FC<SettingsSectionProps> = ({ draft, set
   const [confirmBatchDeleteIptv, setConfirmBatchDeleteIptv] = useState(false);
 
   // WebLive multi-select batch state
-  const [webBatchMode, setWebBatchMode] = useState(false);
-  const [selectedWebIds, setSelectedWebIds] = useState<Set<string>>(() => new Set());
   const [webBatchBusy, setWebBatchBusy] = useState(false);
   const [confirmBatchDeleteWeb, setConfirmBatchDeleteWeb] = useState(false);
 
@@ -144,55 +141,24 @@ export const LiveSettingsSection: React.FC<SettingsSectionProps> = ({ draft, set
 
   // IPTV batch selection helpers
   const iptvKeys = useMemo(() => iptvList.map((s) => s.key), [iptvList]);
-
-  useEffect(() => {
-    if (selectedIptvKeys.size === 0) return;
-    const valid = new Set(iptvKeys);
-    setSelectedIptvKeys((prev) => {
-      let changed = false;
-      const next = new Set<string>();
-      for (const k of prev) {
-        if (valid.has(k)) next.add(k);
-        else changed = true;
-      }
-      return changed ? next : prev;
-    });
-  }, [iptvKeys, selectedIptvKeys.size]);
+  const iptvBatch = useBatchSelection(iptvKeys);
+  const {
+    batchMode: iptvBatchMode,
+    selectedKeys: selectedIptvKeys,
+    allVisibleSelected: allIptvSelected,
+    toggleSelect: toggleIptvKey,
+    toggleSelectAll: handleToggleSelectAllIptv,
+    invertSelection: handleInvertSelectIptv,
+    clearSelection: clearIptvSelection,
+    unselectMany: unselectIptvKeys,
+    enterBatchMode: enterIptvBatchMode,
+    exitBatchMode: exitIptvBatchMode,
+  } = iptvBatch;
 
   const selectedIptvItems = useMemo(
     () => iptvList.filter((s) => selectedIptvKeys.has(s.key)),
     [iptvList, selectedIptvKeys]
   );
-  const allIptvSelected =
-    iptvKeys.length > 0 && iptvKeys.every((k) => selectedIptvKeys.has(k));
-
-  const exitIptvBatchMode = useCallback(() => {
-    setIptvBatchMode(false);
-    setSelectedIptvKeys(new Set());
-  }, []);
-
-  const toggleIptvKey = useCallback((key: string) => {
-    setSelectedIptvKeys((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  }, []);
-
-  const handleToggleSelectAllIptv = useCallback(() => {
-    setSelectedIptvKeys(allIptvSelected ? new Set() : new Set(iptvKeys));
-  }, [allIptvSelected, iptvKeys]);
-
-  const handleInvertSelectIptv = useCallback(() => {
-    setSelectedIptvKeys((prev) => {
-      const next = new Set<string>();
-      for (const k of iptvKeys) {
-        if (!prev.has(k)) next.add(k);
-      }
-      return next;
-    });
-  }, [iptvKeys]);
 
   const handleBatchIptvSetEnabled = async (targetEnabled: boolean) => {
     if (selectedIptvItems.length === 0) return;
@@ -202,7 +168,7 @@ export const LiveSettingsSection: React.FC<SettingsSectionProps> = ({ draft, set
       .map((s) => s.key);
     const verb = targetEnabled ? '启用' : '禁用';
     if (toUpdate.length === 0) {
-      setSelectedIptvKeys(new Set());
+      clearIptvSelection();
       showToast(`所选 ${selectedIptvItems.length} 个直播源已全部${verb}`, 'info');
       return;
     }
@@ -221,8 +187,7 @@ export const LiveSettingsSection: React.FC<SettingsSectionProps> = ({ draft, set
         }
       }
       await loadAll();
-      const okSet = new Set(succeeded);
-      setSelectedIptvKeys((prev) => new Set([...prev].filter((k) => !okSet.has(k))));
+      unselectIptvKeys(succeeded);
       const alreadyNote = alreadyKeys.length > 0 ? `（${alreadyKeys.length} 个原本已${verb}）` : '';
       showToast(
         `批量${verb}直播源：成功 ${updatedCount} 个${alreadyNote}${failed > 0 ? `，失败 ${failed} 个` : ''}`,
@@ -255,8 +220,7 @@ export const LiveSettingsSection: React.FC<SettingsSectionProps> = ({ draft, set
       }
       await loadAll();
       if (succeeded.length > 0) {
-        const okSet = new Set(succeeded);
-        setSelectedIptvKeys((prev) => new Set([...prev].filter((k) => !okSet.has(k))));
+        unselectIptvKeys(succeeded);
       }
       showToast(
         `批量刷新完成：成功 ${succeeded.length} 个（共 ${totalChannels} 频道）${failed > 0 ? `，失败 ${failed} 个` : ''}`,
@@ -290,8 +254,7 @@ export const LiveSettingsSection: React.FC<SettingsSectionProps> = ({ draft, set
       setConfirmBatchDeleteIptv(false);
       await loadAll();
       if (succeeded.length > 0) {
-        const okSet = new Set(succeeded);
-        setSelectedIptvKeys((prev) => new Set([...prev].filter((k) => !okSet.has(k))));
+        unselectIptvKeys(succeeded);
       }
       showToast(
         `批量删除直播源完成：成功 ${succeeded.length} 个${failed > 0 ? `，失败 ${failed} 个` : ''}`,
@@ -304,55 +267,24 @@ export const LiveSettingsSection: React.FC<SettingsSectionProps> = ({ draft, set
 
   // WebLive batch selection helpers
   const webIds = useMemo(() => webList.map((r) => r.id), [webList]);
-
-  useEffect(() => {
-    if (selectedWebIds.size === 0) return;
-    const valid = new Set(webIds);
-    setSelectedWebIds((prev) => {
-      let changed = false;
-      const next = new Set<string>();
-      for (const id of prev) {
-        if (valid.has(id)) next.add(id);
-        else changed = true;
-      }
-      return changed ? next : prev;
-    });
-  }, [webIds, selectedWebIds.size]);
+  const webBatch = useBatchSelection(webIds);
+  const {
+    batchMode: webBatchMode,
+    selectedKeys: selectedWebIds,
+    allVisibleSelected: allWebSelected,
+    toggleSelect: toggleWebId,
+    toggleSelectAll: handleToggleSelectAllWeb,
+    invertSelection: handleInvertSelectWeb,
+    clearSelection: clearWebSelection,
+    unselectMany: unselectWebIds,
+    enterBatchMode: enterWebBatchMode,
+    exitBatchMode: exitWebBatchMode,
+  } = webBatch;
 
   const selectedWebItems = useMemo(
     () => webList.filter((r) => selectedWebIds.has(r.id)),
     [webList, selectedWebIds]
   );
-  const allWebSelected =
-    webIds.length > 0 && webIds.every((id) => selectedWebIds.has(id));
-
-  const exitWebBatchMode = useCallback(() => {
-    setWebBatchMode(false);
-    setSelectedWebIds(new Set());
-  }, []);
-
-  const toggleWebId = useCallback((id: string) => {
-    setSelectedWebIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }, []);
-
-  const handleToggleSelectAllWeb = useCallback(() => {
-    setSelectedWebIds(allWebSelected ? new Set() : new Set(webIds));
-  }, [allWebSelected, webIds]);
-
-  const handleInvertSelectWeb = useCallback(() => {
-    setSelectedWebIds((prev) => {
-      const next = new Set<string>();
-      for (const id of webIds) {
-        if (!prev.has(id)) next.add(id);
-      }
-      return next;
-    });
-  }, [webIds]);
 
   const handleBatchWebSetEnabled = async (targetEnabled: boolean) => {
     if (selectedWebItems.length === 0) return;
@@ -362,7 +294,7 @@ export const LiveSettingsSection: React.FC<SettingsSectionProps> = ({ draft, set
       .map((r) => r.id);
     const verb = targetEnabled ? '启用' : '禁用';
     if (toUpdate.length === 0) {
-      setSelectedWebIds(new Set());
+      clearWebSelection();
       showToast(`所选 ${selectedWebItems.length} 个直播间已全部${verb}`, 'info');
       return;
     }
@@ -381,8 +313,7 @@ export const LiveSettingsSection: React.FC<SettingsSectionProps> = ({ draft, set
         }
       }
       await loadAll();
-      const okSet = new Set(succeeded);
-      setSelectedWebIds((prev) => new Set([...prev].filter((id) => !okSet.has(id))));
+      unselectWebIds(succeeded);
       const alreadyNote = alreadyIds.length > 0 ? `（${alreadyIds.length} 个原本已${verb}）` : '';
       showToast(
         `批量${verb}直播间：成功 ${updatedCount} 个${alreadyNote}${failed > 0 ? `，失败 ${failed} 个` : ''}`,
@@ -414,8 +345,7 @@ export const LiveSettingsSection: React.FC<SettingsSectionProps> = ({ draft, set
       setConfirmBatchDeleteWeb(false);
       await loadAll();
       if (succeeded.length > 0) {
-        const okSet = new Set(succeeded);
-        setSelectedWebIds((prev) => new Set([...prev].filter((id) => !okSet.has(id))));
+        unselectWebIds(succeeded);
       }
       showToast(
         `批量删除直播间完成：成功 ${succeeded.length} 个${failed > 0 ? `，失败 ${failed} 个` : ''}`,
@@ -530,7 +460,7 @@ export const LiveSettingsSection: React.FC<SettingsSectionProps> = ({ draft, set
             <button
               type="button"
               disabled={iptvList.length === 0 && !iptvBatchMode}
-              onClick={() => (iptvBatchMode ? exitIptvBatchMode() : setIptvBatchMode(true))}
+              onClick={() => (iptvBatchMode ? exitIptvBatchMode() : enterIptvBatchMode())}
               className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors disabled:opacity-45 ${
                 iptvBatchMode
                   ? 'bg-brand-500/15 text-brand-700 dark:text-brand-300 border-brand-500/40'
@@ -697,7 +627,7 @@ export const LiveSettingsSection: React.FC<SettingsSectionProps> = ({ draft, set
             allSelected={allIptvSelected}
             onToggleSelectAll={handleToggleSelectAllIptv}
             onInvertSelection={handleInvertSelectIptv}
-            onClearSelection={() => setSelectedIptvKeys(new Set())}
+            onClearSelection={clearIptvSelection}
             onExit={exitIptvBatchMode}
             busy={iptvBatchBusy || refreshingKey !== null}
           >
@@ -886,7 +816,7 @@ export const LiveSettingsSection: React.FC<SettingsSectionProps> = ({ draft, set
             <button
               type="button"
               disabled={webList.length === 0 && !webBatchMode}
-              onClick={() => (webBatchMode ? exitWebBatchMode() : setWebBatchMode(true))}
+              onClick={() => (webBatchMode ? exitWebBatchMode() : enterWebBatchMode())}
               className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors disabled:opacity-45 ${
                 webBatchMode
                   ? 'bg-brand-500/15 text-brand-700 dark:text-brand-300 border-brand-500/40'
@@ -970,7 +900,7 @@ export const LiveSettingsSection: React.FC<SettingsSectionProps> = ({ draft, set
             allSelected={allWebSelected}
             onToggleSelectAll={handleToggleSelectAllWeb}
             onInvertSelection={handleInvertSelectWeb}
-            onClearSelection={() => setSelectedWebIds(new Set())}
+            onClearSelection={clearWebSelection}
             onExit={exitWebBatchMode}
             busy={webBatchBusy}
           >

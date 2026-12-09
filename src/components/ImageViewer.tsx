@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { Z_LAYERS } from '@/lib/zIndex';
 import { ChevronLeft, ChevronRight, Copy, RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { useApp } from '@/store/appStore';
 
@@ -76,7 +77,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
           setZoom((z) => Math.min(3.5, Math.max(0.5, Math.round((z + delta) * 100) / 100)));
         }
       }}
-      className="fixed inset-0 z-[10010] bg-black/92 backdrop-blur-md flex flex-col text-white select-none animate-fade-in"
+      className={`fixed inset-0 ${Z_LAYERS.LIGHTBOX} bg-black/92 backdrop-blur-md flex flex-col text-white select-none animate-fade-in`}
     >
       {/* Top Toolbar */}
       <div

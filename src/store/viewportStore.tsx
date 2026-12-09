@@ -33,14 +33,12 @@ export const PlayerViewportProvider: React.FC<{ children: React.ReactNode }> = (
     setVideoCutoutState((prev) => (isSameCutout(prev, next) ? prev : next));
   }, []);
 
-  // Single canonical CSS root/body transparency contract while embedded libmpv cutout is visible
+  // Single canonical CSS root transparency contract while embedded libmpv cutout is visible
   useEffect(() => {
     const active = Boolean(videoCutout?.visible);
     document.documentElement.classList.toggle('prism-embedded-active', active);
-    document.body.classList.toggle('mpv-cutout-active', active);
     return () => {
       document.documentElement.classList.remove('prism-embedded-active');
-      document.body.classList.remove('mpv-cutout-active');
     };
   }, [videoCutout?.visible]);
 

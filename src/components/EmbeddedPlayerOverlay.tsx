@@ -139,6 +139,7 @@ interface EmbeddedPlayerOverlayProps {
   skipConfig?: SkipConfig | null;
   onUpdateSkipConfig?: (next: Partial<SkipConfig>) => void;
   heatmap?: DanmakuHeatmapData | null;
+  verticalArrowMode?: 'volume' | 'episode';
 }
 
 export const EmbeddedPlayerOverlay: React.FC<EmbeddedPlayerOverlayProps> = ({
@@ -179,16 +180,22 @@ export const EmbeddedPlayerOverlay: React.FC<EmbeddedPlayerOverlayProps> = ({
   skipConfig = null,
   onUpdateSkipConfig,
   heatmap = null,
+  verticalArrowMode = 'volume',
 }) => {
   const { settings, updateSettings, setVideoCutout, showToast } = useApp();
 
-  // Hardcoded recommended playback defaults (no manual player engine configuration required)
-  const seekStep = RECOMMENDED_SEEK_STEP;
-  const quickForward = RECOMMENDED_QUICK_FORWARD;
-  const longPressSpeed = RECOMMENDED_LONG_PRESS_SPEED;
-  const loadingStyle = 'classic';
+  const seekStep = Math.max(1, Number(settings.mpv.seekStepSeconds) || RECOMMENDED_SEEK_STEP);
+  const quickForward = Math.max(
+    seekStep,
+    Number(settings.mpv.quickForwardSeconds) || RECOMMENDED_QUICK_FORWARD
+  );
+  const longPressSpeed = Math.max(
+    1.25,
+    Number(settings.mpv.longPressSpeed) || RECOMMENDED_LONG_PRESS_SPEED
+  );
+  const loadingStyle = settings.mpv.loadingStyle || 'classic';
   const heatmapEnabled = settings.danmaku.heatmapEnabled !== false;
-  const thumbDisabled = isLive;
+  const thumbDisabled = isLive || Boolean(settings.mpv.disablePlaybackThumbnail);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const progressRef = useRef<HTMLDivElement | null>(null);
@@ -672,6 +679,13 @@ export const EmbeddedPlayerOverlay: React.FC<EmbeddedPlayerOverlayProps> = ({
           }
           break;
         case 'ArrowUp':
+          if (verticalArrowMode === 'episode') {
+            if (hasPrev && !launching) {
+              e.preventDefault();
+              onPrevEpisode();
+            }
+            break;
+          }
           if (!isCurrentMpv) return;
           e.preventDefault();
           bumpControls();
@@ -682,6 +696,13 @@ export const EmbeddedPlayerOverlay: React.FC<EmbeddedPlayerOverlayProps> = ({
           }
           break;
         case 'ArrowDown':
+          if (verticalArrowMode === 'episode') {
+            if (hasNext && !launching) {
+              e.preventDefault();
+              onNextEpisode();
+            }
+            break;
+          }
           if (!isCurrentMpv) return;
           e.preventDefault();
           bumpControls();
@@ -781,6 +802,7 @@ export const EmbeddedPlayerOverlay: React.FC<EmbeddedPlayerOverlayProps> = ({
     shortcutsDisabled,
     showOsd,
     toggleSystemFullscreen,
+    verticalArrowMode,
   ]);
 
   // Keep OS fullscreen state synchronized when toggled externally via WM/compositor hotkey

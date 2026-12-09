@@ -91,3 +91,43 @@ export function parseEpisodeProgressMap(
     return {};
   }
 }
+
+/**
+ * Derive canonical primary + fallback correction keys shared across `DetailPage` and `PlayPage`
+ * so corrections edited on `DetailPage` (`tmdb:tv:123`) automatically apply on `PlayPage`,
+ * while preserving backward compatibility with legacy `play:${sessionId}` rows.
+ */
+export function buildCorrectionKeys(params: {
+  mediaType?: 'movie' | 'tv' | string | null;
+  tmdbId?: number | null;
+  doubanId?: string | null;
+  bangumiId?: number | null;
+  title?: string | null;
+  sessionId?: string | null;
+}): { primaryKey: string; fallbackKeys: string[] } {
+  const mt = params.mediaType === 'tv' ? 'tv' : 'movie';
+  const candidates: string[] = [];
+
+  if (params.tmdbId && params.tmdbId > 0) {
+    candidates.push(`tmdb:${mt}:${params.tmdbId}`);
+  }
+  if (params.doubanId?.trim()) {
+    candidates.push(`douban:${params.doubanId.trim()}`);
+  }
+  if (params.bangumiId && params.bangumiId > 0) {
+    candidates.push(`bgm:${params.bangumiId}`);
+  }
+  if (params.sessionId?.trim()) {
+    candidates.push(`play:${params.sessionId.trim()}`);
+  }
+  const cleanTitle = (params.title || '').trim().toLowerCase();
+  if (cleanTitle) {
+    candidates.push(`title:${mt}:${cleanTitle}`);
+  }
+
+  const primaryKey = candidates[0] || `unknown:${mt}`;
+  return {
+    primaryKey,
+    fallbackKeys: candidates.slice(1),
+  };
+}

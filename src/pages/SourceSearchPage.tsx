@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
-  ArrowUp,
   CheckSquare,
   Compass,
   Filter,
@@ -14,10 +13,12 @@ import {
   Square,
   X,
 } from 'lucide-react';
+import { BackToTopButton } from '@/components/BackToTopButton';
 import { BatchActionBar } from '@/components/BatchActionBar';
 import { CapsuleSwitch } from '@/components/CapsuleSwitch';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { VideoCard } from '@/components/VideoCard';
+import { useBatchSelection } from '@/hooks/useBatchSelection';
 import {
   api,
   getErrorMessage,
@@ -98,8 +99,6 @@ export const SourceSearchPage: React.FC = () => {
   const [sourceFilterOpen, setSourceFilterOpen] = useState(false);
   const [sourceFilter, setSourceFilter] = useState('');
   const [pinningKey, setPinningKey] = useState<string | null>(null);
-  const [pinBatchMode, setPinBatchMode] = useState(false);
-  const [selectedPinKeys, setSelectedPinKeys] = useState<Set<string>>(new Set());
   const [pinBatchBusy, setPinBatchBusy] = useState(false);
   const [confirmClearPinsOpen, setConfirmClearPinsOpen] = useState(false);
 
@@ -121,7 +120,6 @@ export const SourceSearchPage: React.FC = () => {
   const [loadingVideos, setLoadingVideos] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-  const [showBackTop, setShowBackTop] = useState(false);
 
   const skipFirstSourcesRef = useRef(Boolean(restored && restored.sources.length > 0));
   const skipFirstCategoriesRef = useRef(Boolean(restored && restored.selectedSource));
@@ -145,11 +143,10 @@ export const SourceSearchPage: React.FC = () => {
     });
   }, [restored]);
 
-  // Track scroll position & back-to-top button
+  // Track scroll position for snapshot persistence
   useEffect(() => {
     const onScroll = () => {
       scrollYRef.current = window.scrollY;
-      setShowBackTop(window.scrollY > 300);
     };
     window.addEventListener('scroll', onScroll, { passive: true });
     onScroll();
@@ -216,17 +213,6 @@ export const SourceSearchPage: React.FC = () => {
       try {
         const list = await api.sourceBrowseListSources(kind);
         setSources(list);
-        const existing = new Set(list.map((s) => s.key));
-        setSelectedPinKeys((prev) => {
-          if (prev.size === 0) return prev;
-          let changed = false;
-          const next = new Set<string>();
-          for (const k of prev) {
-            if (existing.has(k)) next.add(k);
-            else changed = true;
-          }
-          return changed ? next : prev;
-        });
         if (list.length === 0) {
           setSelectedSource('');
           setCategories([]);
@@ -533,10 +519,26 @@ export const SourceSearchPage: React.FC = () => {
 
   const pinnedSources = useMemo(() => sources.filter((s) => s.isPinned), [sources]);
 
+  const allSourceKeys = useMemo(() => sources.map((s) => s.key), [sources]);
+
   const filteredSourceKeys = useMemo(
     () => filteredSources.map((s) => s.key),
     [filteredSources]
   );
+
+  const pinBatch = useBatchSelection(filteredSourceKeys, allSourceKeys);
+  const {
+    batchMode: pinBatchMode,
+    selectedKeys: selectedPinKeys,
+    allVisibleSelected: allFilteredSelected,
+    toggleSelect: toggleSelectPinKey,
+    toggleSelectAll: handleToggleSelectAllPins,
+    invertSelection: handleInvertPinSelection,
+    clearSelection: handleClearPinSelection,
+    unselectMany: unselectPinKeys,
+    enterBatchMode: enterPinBatch,
+    exitBatchMode: exitPinBatch,
+  } = pinBatch;
 
   const selectedVisibleSources = useMemo(
     () => filteredSources.filter((s) => selectedPinKeys.has(s.key)),
@@ -553,52 +555,8 @@ export const SourceSearchPage: React.FC = () => {
     [selectedVisibleSources]
   );
 
-  const allFilteredSelected =
-    filteredSources.length > 0 && selectedVisibleSources.length === filteredSources.length;
-
-  const toggleSelectPinKey = (key: string) => {
-    setSelectedPinKeys((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  };
-
-  const handleToggleSelectAllPins = () => {
-    setSelectedPinKeys((prev) => {
-      const next = new Set(prev);
-      if (allFilteredSelected) {
-        for (const k of filteredSourceKeys) next.delete(k);
-      } else {
-        for (const k of filteredSourceKeys) next.add(k);
-      }
-      return next;
-    });
-  };
-
-  const handleInvertPinSelection = () => {
-    setSelectedPinKeys((prev) => {
-      const next = new Set(prev);
-      for (const k of filteredSourceKeys) {
-        if (next.has(k)) next.delete(k);
-        else next.add(k);
-      }
-      return next;
-    });
-  };
-
-  const handleClearPinSelection = () => {
-    setSelectedPinKeys((prev) => {
-      const next = new Set(prev);
-      for (const k of filteredSourceKeys) next.delete(k);
-      return next;
-    });
-  };
-
   const handleExitPinBatch = () => {
-    setPinBatchMode(false);
-    setSelectedPinKeys(new Set());
+    exitPinBatch();
     setConfirmClearPinsOpen(false);
   };
 
@@ -619,11 +577,7 @@ export const SourceSearchPage: React.FC = () => {
       }
       await loadSources(sourceType, selectedSource);
       if (succeeded.length > 0) {
-        setSelectedPinKeys((prev) => {
-          const next = new Set(prev);
-          for (const k of succeeded) next.delete(k);
-          return next;
-        });
+        unselectPinKeys(succeeded);
       }
       const label = pin ? '置顶' : '取消置顶';
       if (failed === 0) {
@@ -655,11 +609,7 @@ export const SourceSearchPage: React.FC = () => {
       }
       await loadSources(sourceType, selectedSource);
       if (succeeded.length > 0) {
-        setSelectedPinKeys((prev) => {
-          const next = new Set(prev);
-          for (const k of succeeded) next.delete(k);
-          return next;
-        });
+        unselectPinKeys(succeeded);
       }
       setConfirmClearPinsOpen(false);
       if (failed === 0) {
@@ -780,8 +730,7 @@ export const SourceSearchPage: React.FC = () => {
                   if (pinBatchMode) {
                     handleExitPinBatch();
                   } else {
-                    setPinBatchMode(true);
-                    setSelectedPinKeys(new Set());
+                    enterPinBatch();
                   }
                 }}
                 className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs transition-colors disabled:opacity-45 ${
@@ -1210,17 +1159,7 @@ export const SourceSearchPage: React.FC = () => {
         </>
       ) : null}
 
-      {/* Floating Back to Top */}
-      {showBackTop && (
-        <button
-          type="button"
-          onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
-          title="返回顶部"
-          className="fixed bottom-20 md:bottom-8 right-5 z-40 w-10 h-10 rounded-full bg-white/90 dark:bg-gray-800/95 border border-gray-200 dark:border-gray-700 shadow-lg flex items-center justify-center text-gray-700 dark:text-gray-200 hover:text-brand-500 hover:scale-105 transition-all"
-        >
-          <ArrowUp className="w-4 h-4" />
-        </button>
-      )}
+      <BackToTopButton threshold={300} />
       <ConfirmDialog
         open={confirmClearPinsOpen}
         variant="danger"

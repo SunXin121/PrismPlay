@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { Check, CheckSquare, Download, Loader2, Square, X } from 'lucide-react';
+import { Modal } from '@/components/Modal';
 import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
 import { resolveEpisodePlayTarget } from '@/lib/episodeResolver';
 import { getActiveEpisodes, getActiveLine } from '@/lib/session';
@@ -122,16 +122,15 @@ export const DownloadEpisodeSelector: React.FC<DownloadEpisodeSelectorProps> = (
     }
   };
 
-  return createPortal(
-    <div
-      className="fixed inset-0 z-[10006] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-fade-in"
-      onClick={onClose}
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      disableDismiss={submitting}
+      panelClassName="max-w-xl max-h-[85vh] flex flex-col p-5 space-y-4"
+      ariaLabel={`离线下载 · ${displayTitle}`}
     >
-      <div
-        className="w-full max-w-xl max-h-[85vh] flex flex-col rounded-2xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 shadow-2xl p-5 space-y-4 animate-slide-up"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-9 h-9 rounded-xl bg-brand-500/15 text-brand-600 dark:text-brand-400 flex items-center justify-center flex-shrink-0">
               <Download className="w-5 h-5" />
@@ -259,8 +258,6 @@ export const DownloadEpisodeSelector: React.FC<DownloadEpisodeSelectorProps> = (
             </button>
           </div>
         </div>
-      </div>
-    </div>,
-    document.body
+    </Modal>
   );
 };

@@ -14,6 +14,7 @@ import {
 import { BatchActionBar } from '@/components/BatchActionBar';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Drawer } from '@/components/Drawer';
+import { useBatchSelection } from '@/hooks/useBatchSelection';
 import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
 import { formatRelativeTime } from '@/lib/format';
 import { parseNotificationLink } from '@/lib/router';
@@ -30,12 +31,25 @@ export const NotificationPanel: React.FC<NotificationPanelProps> = ({ open, onCl
   const { navigate, refreshUnreadNotifications, showToast } = useApp();
   const [items, setItems] = useState<NotificationRecord[]>([]);
   const [loading, setLoading] = useState(false);
-  const [batchMode, setBatchMode] = useState(false);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [batchBusy, setBatchBusy] = useState(false);
   const [confirmBatchDeleteOpen, setConfirmBatchDeleteOpen] = useState(false);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [clearingAll, setClearingAll] = useState(false);
+
+  const itemIds = useMemo(() => items.map((x) => x.id), [items]);
+  const batch = useBatchSelection(itemIds);
+  const {
+    batchMode,
+    selectedKeys: selectedIds,
+    allVisibleSelected: allSelected,
+    toggleSelect: toggleSelectId,
+    toggleSelectAll: handleToggleSelectAll,
+    invertSelection: handleInvertSelection,
+    clearSelection,
+    unselectMany,
+    enterBatchMode,
+    exitBatchMode,
+  } = batch;
 
   const load = useCallback(async () => {
     if (!isTauriRuntime()) return;
@@ -43,17 +57,6 @@ export const NotificationPanel: React.FC<NotificationPanelProps> = ({ open, onCl
     try {
       const list = await api.notificationList(80);
       setItems(list);
-      const existing = new Set(list.map((x) => x.id));
-      setSelectedIds((prev) => {
-        if (prev.size === 0) return prev;
-        let changed = false;
-        const next = new Set<string>();
-        for (const id of prev) {
-          if (existing.has(id)) next.add(id);
-          else changed = true;
-        }
-        return changed ? next : prev;
-      });
       await refreshUnreadNotifications();
     } catch {
       // ignore
@@ -66,12 +69,11 @@ export const NotificationPanel: React.FC<NotificationPanelProps> = ({ open, onCl
     if (open) {
       void load();
     } else {
-      setBatchMode(false);
-      setSelectedIds(new Set());
+      exitBatchMode();
       setConfirmBatchDeleteOpen(false);
       setConfirmClearOpen(false);
     }
-  }, [open, load]);
+  }, [open, load, exitBatchMode]);
 
   const selectedItems = useMemo(
     () => items.filter((x) => selectedIds.has(x.id)),
@@ -85,38 +87,9 @@ export const NotificationPanel: React.FC<NotificationPanelProps> = ({ open, onCl
     () => selectedItems.filter((x) => x.isRead),
     [selectedItems]
   );
-  const allSelected = items.length > 0 && selectedItems.length === items.length;
-
-  const toggleSelectId = (id: string) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  };
-
-  const handleToggleSelectAll = () => {
-    if (allSelected) {
-      setSelectedIds(new Set());
-    } else {
-      setSelectedIds(new Set(items.map((x) => x.id)));
-    }
-  };
-
-  const handleInvertSelection = () => {
-    setSelectedIds((prev) => {
-      const next = new Set<string>();
-      for (const item of items) {
-        if (!prev.has(item.id)) next.add(item.id);
-      }
-      return next;
-    });
-  };
 
   const handleExitBatch = () => {
-    setBatchMode(false);
-    setSelectedIds(new Set());
+    exitBatchMode();
     setConfirmBatchDeleteOpen(false);
   };
 
@@ -138,11 +111,7 @@ export const NotificationPanel: React.FC<NotificationPanelProps> = ({ open, onCl
       if (succeeded.length > 0) {
         const doneSet = new Set(succeeded);
         setItems((prev) => prev.map((x) => (doneSet.has(x.id) ? { ...x, isRead: read } : x)));
-        setSelectedIds((prev) => {
-          const next = new Set(prev);
-          for (const id of succeeded) next.delete(id);
-          return next;
-        });
+        unselectMany(succeeded);
       }
       await refreshUnreadNotifications();
       const label = read ? '已读' : '未读';
@@ -176,16 +145,12 @@ export const NotificationPanel: React.FC<NotificationPanelProps> = ({ open, onCl
       if (succeeded.length > 0) {
         const doneSet = new Set(succeeded);
         setItems((prev) => prev.filter((x) => !doneSet.has(x.id)));
-        setSelectedIds((prev) => {
-          const next = new Set(prev);
-          for (const id of succeeded) next.delete(id);
-          return next;
-        });
+        unselectMany(succeeded);
       }
       await refreshUnreadNotifications();
       setConfirmBatchDeleteOpen(false);
       if (failed === 0 && succeeded.length >= items.length) {
-        setBatchMode(false);
+        exitBatchMode();
       }
       if (failed === 0) {
         showToast(`已删除 ${succeeded.length} 条通知`, 'info');
@@ -205,8 +170,7 @@ export const NotificationPanel: React.FC<NotificationPanelProps> = ({ open, onCl
     try {
       await api.notificationClear();
       setItems([]);
-      setSelectedIds(new Set());
-      setBatchMode(false);
+      exitBatchMode();
       await refreshUnreadNotifications();
       setConfirmClearOpen(false);
       showToast('已清空通知列表', 'info');
@@ -278,8 +242,7 @@ export const NotificationPanel: React.FC<NotificationPanelProps> = ({ open, onCl
                       if (batchMode) {
                         handleExitBatch();
                       } else {
-                        setBatchMode(true);
-                        setSelectedIds(new Set());
+                        enterBatchMode();
                       }
                     }}
                     className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors disabled:opacity-45 ${
@@ -327,7 +290,7 @@ export const NotificationPanel: React.FC<NotificationPanelProps> = ({ open, onCl
               allSelected={allSelected}
               onToggleSelectAll={handleToggleSelectAll}
               onInvertSelection={handleInvertSelection}
-              onClearSelection={() => setSelectedIds(new Set())}
+              onClearSelection={clearSelection}
               onExit={handleExitBatch}
               busy={batchBusy}
             >
@@ -439,12 +402,7 @@ export const NotificationPanel: React.FC<NotificationPanelProps> = ({ open, onCl
                             try {
                               await api.notificationDelete(item.id);
                               setItems((prev) => prev.filter((x) => x.id !== item.id));
-                              setSelectedIds((prev) => {
-                                if (!prev.has(item.id)) return prev;
-                                const next = new Set(prev);
-                                next.delete(item.id);
-                                return next;
-                              });
+                              unselectMany([item.id]);
                               await refreshUnreadNotifications();
                             } catch (err) {
                               showToast(getErrorMessage(err, '删除通知失败'), 'error');

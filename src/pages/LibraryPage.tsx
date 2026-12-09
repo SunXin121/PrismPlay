@@ -15,6 +15,7 @@ import { BatchActionBar } from '@/components/BatchActionBar';
 import { CapsuleSwitch } from '@/components/CapsuleSwitch';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { VideoCard } from '@/components/VideoCard';
+import { useBatchSelection } from '@/hooks/useBatchSelection';
 import { api, buildLocalProxyImageUrl, buildSmartPosterUrl, getErrorMessage } from '@/lib/api';
 import { formatDuration, formatRelativeTime } from '@/lib/format';
 import { getSourceBadgeLabel } from '@/lib/session';
@@ -58,8 +59,6 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ initialTab = 'favorite
   } = useApp();
   const [tab, setTab] = useState<'favorites' | 'history'>(initialTab);
   const [filter, setFilter] = useState<LibraryFilter>('all');
-  const [batchMode, setBatchMode] = useState(false);
-  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
   const [batchBusy, setBatchBusy] = useState(false);
   const [confirmBatchDeleteOpen, setConfirmBatchDeleteOpen] = useState(false);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
@@ -121,12 +120,13 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ initialTab = 'favorite
     });
   }, [playRecords, filter]);
 
-  useEffect(() => {
-    setTab(initialTab);
-    setBatchMode(false);
-    setSelectedKeys(new Set());
-    setConfirmBatchDeleteOpen(false);
-  }, [initialTab]);
+  const allTabKeys = useMemo(
+    () =>
+      tab === 'favorites'
+        ? favorites.map((f) => f.key)
+        : playRecords.map((r) => r.id),
+    [tab, favorites, playRecords]
+  );
 
   const visibleKeys = useMemo(
     () =>
@@ -136,57 +136,29 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ initialTab = 'favorite
     [tab, filteredFavorites, filteredRecords]
   );
 
-  const selectedVisibleKeys = useMemo(
-    () => visibleKeys.filter((k) => selectedKeys.has(k)),
-    [visibleKeys, selectedKeys]
-  );
+  const batch = useBatchSelection(visibleKeys, allTabKeys);
+  const {
+    batchMode,
+    selectedKeys,
+    selectedVisibleKeys,
+    allVisibleSelected,
+    toggleSelect: toggleSelectKey,
+    toggleSelectAll: handleToggleSelectAll,
+    invertSelection: handleInvertSelection,
+    clearSelection: handleClearSelection,
+    unselectMany,
+    enterBatchMode,
+    exitBatchMode,
+  } = batch;
 
-  const allVisibleSelected =
-    visibleKeys.length > 0 && selectedVisibleKeys.length === visibleKeys.length;
-
-  const toggleSelectKey = (k: string) => {
-    setSelectedKeys((prev) => {
-      const next = new Set(prev);
-      if (next.has(k)) next.delete(k);
-      else next.add(k);
-      return next;
-    });
-  };
-
-  const handleToggleSelectAll = () => {
-    setSelectedKeys((prev) => {
-      const next = new Set(prev);
-      if (allVisibleSelected) {
-        for (const k of visibleKeys) next.delete(k);
-      } else {
-        for (const k of visibleKeys) next.add(k);
-      }
-      return next;
-    });
-  };
-
-  const handleInvertSelection = () => {
-    setSelectedKeys((prev) => {
-      const next = new Set(prev);
-      for (const k of visibleKeys) {
-        if (next.has(k)) next.delete(k);
-        else next.add(k);
-      }
-      return next;
-    });
-  };
-
-  const handleClearSelection = () => {
-    setSelectedKeys((prev) => {
-      const next = new Set(prev);
-      for (const k of visibleKeys) next.delete(k);
-      return next;
-    });
-  };
+  useEffect(() => {
+    setTab(initialTab);
+    exitBatchMode();
+    setConfirmBatchDeleteOpen(false);
+  }, [initialTab, exitBatchMode]);
 
   const handleExitBatch = () => {
-    setBatchMode(false);
-    setSelectedKeys(new Set());
+    exitBatchMode();
     setConfirmBatchDeleteOpen(false);
   };
 
@@ -220,11 +192,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ initialTab = 'favorite
       }
       await refreshFavorites();
       if (succeeded.length > 0) {
-        setSelectedKeys((prev) => {
-          const next = new Set(prev);
-          for (const k of succeeded) next.delete(k);
-          return next;
-        });
+        unselectMany(succeeded);
       }
       const actionLabel = completed ? '标记已完结' : '取消完结';
       if (failed === 0) {
@@ -253,13 +221,9 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ initialTab = 'favorite
         await refreshPlayRecords();
         showToast(`已删除 ${keys.length} 条播放记录`, 'info');
       }
-      setSelectedKeys((prev) => {
-        const next = new Set(prev);
-        for (const k of keys) next.delete(k);
-        return next;
-      });
+      unselectMany(keys);
       setConfirmBatchDeleteOpen(false);
-      setBatchMode(false);
+      exitBatchMode();
     } catch (e) {
       showToast(getErrorMessage(e, '批量删除失败'), 'error');
     } finally {
@@ -275,8 +239,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ initialTab = 'favorite
           onChange={(v) => {
             const next = v as 'favorites' | 'history';
             setTab(next);
-            setBatchMode(false);
-            setSelectedKeys(new Set());
+            exitBatchMode();
             setConfirmBatchDeleteOpen(false);
             if (next === 'history' && (filter === 'completed' || filter === 'invalid')) {
               setFilter('all');
@@ -311,8 +274,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ initialTab = 'favorite
               if (batchMode) {
                 handleExitBatch();
               } else {
-                setBatchMode(true);
-                setSelectedKeys(new Set());
+                enterBatchMode();
               }
             }}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors disabled:opacity-50 ${
@@ -680,12 +642,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ initialTab = 'favorite
                     onClick={async () => {
                       try {
                         await api.deletePlayRecord(rec.id);
-                        setSelectedKeys((prev) => {
-                          if (!prev.has(rec.id)) return prev;
-                          const next = new Set(prev);
-                          next.delete(rec.id);
-                          return next;
-                        });
+                        unselectMany([rec.id]);
                         await refreshPlayRecords();
                       } catch (e) {
                         showToast(getErrorMessage(e, '删除记录失败'), 'error');
@@ -734,8 +691,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ initialTab = 'favorite
           try {
             await api.clearPlayRecords();
             await refreshPlayRecords();
-            setSelectedKeys(new Set());
-            setBatchMode(false);
+            exitBatchMode();
             setConfirmClearOpen(false);
             showToast('已清空所有观看历史', 'info');
           } catch (e) {

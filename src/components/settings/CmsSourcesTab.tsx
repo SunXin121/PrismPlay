@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { BatchActionBar } from '@/components/BatchActionBar';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { useBatchSelection } from '@/hooks/useBatchSelection';
 import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
 import { subscribeTauriEvent } from '@/lib/tauri';
 import { useApp } from '@/store/appStore';
@@ -109,8 +110,6 @@ export const CmsSourcesTab: React.FC<CmsSourcesTabProps> = ({ draft, setDraft })
   const [dragOverKey, setDragOverKey] = useState<string | null>(null);
 
   // Multi-select batch state
-  const [batchMode, setBatchMode] = useState(false);
-  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchWeight, setBatchWeight] = useState('50');
   const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
@@ -159,20 +158,19 @@ export const CmsSourcesTab: React.FC<CmsSourcesTabProps> = ({ draft, setDraft })
   }, [sources, filter, kindFilter]);
 
   const visibleKeys = useMemo(() => filteredSources.map((s) => s.key), [filteredSources]);
-
-  useEffect(() => {
-    if (selectedKeys.size === 0) return;
-    const valid = new Set(visibleKeys);
-    setSelectedKeys((prev) => {
-      let changed = false;
-      const next = new Set<string>();
-      for (const k of prev) {
-        if (valid.has(k)) next.add(k);
-        else changed = true;
-      }
-      return changed ? next : prev;
-    });
-  }, [visibleKeys, selectedKeys.size]);
+  const batch = useBatchSelection(visibleKeys);
+  const {
+    batchMode,
+    selectedKeys,
+    allVisibleSelected,
+    toggleSelect: toggleSelectKey,
+    toggleSelectAll: handleToggleSelectAll,
+    invertSelection: handleInvertSelection,
+    clearSelection: clearKeySelection,
+    unselectMany: unselectKeys,
+    enterBatchMode,
+    exitBatchMode,
+  } = batch;
 
   const selectedItems = useMemo(
     () => filteredSources.filter((s) => selectedKeys.has(s.key)),
@@ -187,36 +185,6 @@ export const CmsSourcesTab: React.FC<CmsSourcesTabProps> = ({ draft, setDraft })
     () => selectedItems.filter((s) => s.kind === 'tvbox').length,
     [selectedItems]
   );
-  const allVisibleSelected =
-    visibleKeys.length > 0 && visibleKeys.every((k) => selectedKeys.has(k));
-
-  const exitBatchMode = useCallback(() => {
-    setBatchMode(false);
-    setSelectedKeys(new Set());
-  }, []);
-
-  const toggleSelectKey = useCallback((key: string) => {
-    setSelectedKeys((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  }, []);
-
-  const handleToggleSelectAll = useCallback(() => {
-    setSelectedKeys(allVisibleSelected ? new Set() : new Set(visibleKeys));
-  }, [allVisibleSelected, visibleKeys]);
-
-  const handleInvertSelection = useCallback(() => {
-    setSelectedKeys((prev) => {
-      const next = new Set<string>();
-      for (const k of visibleKeys) {
-        if (!prev.has(k)) next.add(k);
-      }
-      return next;
-    });
-  }, [visibleKeys]);
 
   const validationStats = useMemo(() => {
     const list = Object.values(valResults);
@@ -436,7 +404,7 @@ export const CmsSourcesTab: React.FC<CmsSourcesTabProps> = ({ draft, setDraft })
     try {
       const affected = await api.sourcesSetDisabledBatch(keys, disabled);
       await loadSources();
-      setSelectedKeys(new Set());
+      clearKeySelection();
       showToast(`已${disabled ? '禁用' : '启用'} ${affected} 个视频源`, 'success');
     } catch (err) {
       showToast(getErrorMessage(err, `批量${disabled ? '禁用' : '启用'}失败`), 'error');
@@ -461,8 +429,7 @@ export const CmsSourcesTab: React.FC<CmsSourcesTabProps> = ({ draft, setDraft })
       }
       await loadSources();
       if (succeeded.length > 0) {
-        const okSet = new Set(succeeded);
-        setSelectedKeys((prev) => new Set([...prev].filter((k) => !okSet.has(k))));
+        unselectKeys(succeeded);
       }
       const skipNote = selectedTvboxCount > 0 ? `（跳过 ${selectedTvboxCount} 个 TVBox）` : '';
       showToast(
@@ -493,8 +460,7 @@ export const CmsSourcesTab: React.FC<CmsSourcesTabProps> = ({ draft, setDraft })
       }
       await loadSources();
       if (succeeded.length > 0) {
-        const okSet = new Set(succeeded);
-        setSelectedKeys((prev) => new Set([...prev].filter((k) => !okSet.has(k))));
+        unselectKeys(succeeded);
       }
       showToast(
         `批量设置权重为 ${clamped}：成功 ${succeeded.length} 个${failed > 0 ? `，失败 ${failed} 个` : ''}`,
@@ -526,8 +492,7 @@ export const CmsSourcesTab: React.FC<CmsSourcesTabProps> = ({ draft, setDraft })
       setConfirmBatchDelete(false);
       await loadSources();
       if (succeeded.length > 0) {
-        const okSet = new Set(succeeded);
-        setSelectedKeys((prev) => new Set([...prev].filter((k) => !okSet.has(k))));
+        unselectKeys(succeeded);
       }
       const skipNote = skippedTvbox > 0 ? `，已跳过 ${skippedTvbox} 个 TVBox` : '';
       showToast(
@@ -559,7 +524,7 @@ export const CmsSourcesTab: React.FC<CmsSourcesTabProps> = ({ draft, setDraft })
             <button
               type="button"
               disabled={sources.length === 0 && !batchMode}
-              onClick={() => (batchMode ? exitBatchMode() : setBatchMode(true))}
+              onClick={() => (batchMode ? exitBatchMode() : enterBatchMode())}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors disabled:opacity-45 ${
                 batchMode
                   ? 'bg-brand-500/15 text-brand-700 dark:text-brand-300 border-brand-500/40'
@@ -837,7 +802,7 @@ export const CmsSourcesTab: React.FC<CmsSourcesTabProps> = ({ draft, setDraft })
             allSelected={allVisibleSelected}
             onToggleSelectAll={handleToggleSelectAll}
             onInvertSelection={handleInvertSelection}
-            onClearSelection={() => setSelectedKeys(new Set())}
+            onClearSelection={clearKeySelection}
             onExit={exitBatchMode}
             busy={batchBusy || validating}
             hint={

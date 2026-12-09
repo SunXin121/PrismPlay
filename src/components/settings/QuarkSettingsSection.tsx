@@ -3,6 +3,7 @@ import { CheckCircle2, CheckSquare, Database, Loader2, RefreshCw, Trash2 } from 
 import { BatchActionBar } from '@/components/BatchActionBar';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Select } from '@/components/Select';
+import { useBatchSelection } from '@/hooks/useBatchSelection';
 import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
 import { formatBytes, formatRelativeTime } from '@/lib/format';
 import { useApp } from '@/store/appStore';
@@ -28,8 +29,6 @@ export const QuarkSettingsSection: React.FC<SettingsSectionProps> = ({
   const [confirmClearAll, setConfirmClearAll] = useState(false);
 
   // Multi-select batch state for Quark temp files
-  const [batchMode, setBatchMode] = useState(false);
-  const [selectedFids, setSelectedFids] = useState<Set<string>>(() => new Set());
   const [confirmDeleteSelected, setConfirmDeleteSelected] = useState(false);
 
   const loadSavedFiles = useCallback(async () => {
@@ -51,20 +50,18 @@ export const QuarkSettingsSection: React.FC<SettingsSectionProps> = ({
   const totalSavedBytes = savedFiles.reduce((acc, f) => acc + f.fileSize, 0);
 
   const savedFileIds = useMemo(() => savedFiles.map((f) => f.savedFid), [savedFiles]);
-
-  useEffect(() => {
-    if (selectedFids.size === 0) return;
-    const valid = new Set(savedFileIds);
-    setSelectedFids((prev) => {
-      let changed = false;
-      const next = new Set<string>();
-      for (const id of prev) {
-        if (valid.has(id)) next.add(id);
-        else changed = true;
-      }
-      return changed ? next : prev;
-    });
-  }, [savedFileIds, selectedFids.size]);
+  const batch = useBatchSelection(savedFileIds);
+  const {
+    batchMode,
+    selectedKeys: selectedFids,
+    allVisibleSelected: allFilesSelected,
+    toggleSelect: toggleFid,
+    toggleSelectAll: handleToggleSelectAll,
+    invertSelection: handleInvertSelection,
+    clearSelection: clearFidSelection,
+    enterBatchMode,
+    exitBatchMode,
+  } = batch;
 
   const selectedFiles = useMemo(
     () => savedFiles.filter((f) => selectedFids.has(f.savedFid)),
@@ -74,36 +71,6 @@ export const QuarkSettingsSection: React.FC<SettingsSectionProps> = ({
     () => selectedFiles.reduce((acc, f) => acc + f.fileSize, 0),
     [selectedFiles]
   );
-  const allFilesSelected =
-    savedFileIds.length > 0 && savedFileIds.every((id) => selectedFids.has(id));
-
-  const exitBatchMode = useCallback(() => {
-    setBatchMode(false);
-    setSelectedFids(new Set());
-  }, []);
-
-  const toggleFid = useCallback((fid: string) => {
-    setSelectedFids((prev) => {
-      const next = new Set(prev);
-      if (next.has(fid)) next.delete(fid);
-      else next.add(fid);
-      return next;
-    });
-  }, []);
-
-  const handleToggleSelectAll = useCallback(() => {
-    setSelectedFids(allFilesSelected ? new Set() : new Set(savedFileIds));
-  }, [allFilesSelected, savedFileIds]);
-
-  const handleInvertSelection = useCallback(() => {
-    setSelectedFids((prev) => {
-      const next = new Set<string>();
-      for (const id of savedFileIds) {
-        if (!prev.has(id)) next.add(id);
-      }
-      return next;
-    });
-  }, [savedFileIds]);
 
   return (
     <div className="space-y-5">
@@ -356,7 +323,7 @@ export const QuarkSettingsSection: React.FC<SettingsSectionProps> = ({
           <button
             type="button"
             disabled={deletingFids || (savedFiles.length === 0 && !batchMode)}
-            onClick={() => (batchMode ? exitBatchMode() : setBatchMode(true))}
+            onClick={() => (batchMode ? exitBatchMode() : enterBatchMode())}
             className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors disabled:opacity-40 ${
               batchMode
                 ? 'bg-brand-500/15 text-brand-700 dark:text-brand-300 border-brand-500/40'
@@ -385,7 +352,7 @@ export const QuarkSettingsSection: React.FC<SettingsSectionProps> = ({
             allSelected={allFilesSelected}
             onToggleSelectAll={handleToggleSelectAll}
             onInvertSelection={handleInvertSelection}
-            onClearSelection={() => setSelectedFids(new Set())}
+            onClearSelection={clearFidSelection}
             onExit={exitBatchMode}
             busy={deletingFids}
             hint={selectedFiles.length > 0 ? `约 ${formatBytes(selectedBytes)}` : undefined}
@@ -509,7 +476,7 @@ export const QuarkSettingsSection: React.FC<SettingsSectionProps> = ({
           try {
             const n = await api.quarkDeleteSavedFiles(ids);
             await loadSavedFiles();
-            setSelectedFids(new Set());
+            clearFidSelection();
             setConfirmDeleteSelected(false);
             showToast(`已从夸克网盘删除 ${n} 个临时文件`, 'success');
           } catch (e) {

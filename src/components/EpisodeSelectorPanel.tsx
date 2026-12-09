@@ -192,7 +192,8 @@ const EpisodeSelectorPanelInner: React.FC<EpisodeSelectorPanelProps> = ({
   const getCorrectedSubtitle = (ep: MediaEpisodeItem, idx: number): string | undefined => {
     const map = episodeTitleCorrection?.titles;
     if (!map) return undefined;
-    return map[String(idx)] || map[String(idx + 1)] || map[ep.id] || undefined;
+    const epNum = ep.episode ?? idx + 1;
+    return map[String(epNum)] || map[String(idx + 1)] || map[ep.id] || undefined;
   };
 
   const currentEp = episodes[episodeIndex];

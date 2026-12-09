@@ -1,23 +1,64 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { Loader2, Menu, RotateCcw, Save } from 'lucide-react';
 import { Drawer } from '@/components/Drawer';
-import { AppearanceSettingsSection } from '@/components/settings/AppearanceSettingsSection';
-import { DanmakuSettingsSection } from '@/components/settings/DanmakuSettingsSection';
-import { GeneralSettingsSection } from '@/components/settings/GeneralSettingsSection';
-import { LiveSettingsSection } from '@/components/settings/LiveSettingsSection';
-import { PansouSettingsSection } from '@/components/settings/PansouSettingsSection';
-import { QuarkSettingsSection } from '@/components/settings/QuarkSettingsSection';
-import { SchedulerSettingsSection } from '@/components/settings/SchedulerSettingsSection';
-import { SourcesSettingsSection } from '@/components/settings/SourcesSettingsSection';
 import {
   ALL_SETTINGS_ITEMS,
   SETTINGS_NAV_GROUPS,
   findSettingsNavItem,
 } from '@/components/settings/shared';
-import { SystemSettingsSection } from '@/components/settings/SystemSettingsSection';
-import { TmdbSettingsSection } from '@/components/settings/TmdbSettingsSection';
 import { useApp } from '@/store/appStore';
 import type { AppSettings, SettingsSectionId } from '@/types';
+
+const AppearanceSettingsSection = lazy(() =>
+  import('@/components/settings/AppearanceSettingsSection').then((m) => ({
+    default: m.AppearanceSettingsSection,
+  }))
+);
+const DanmakuSettingsSection = lazy(() =>
+  import('@/components/settings/DanmakuSettingsSection').then((m) => ({
+    default: m.DanmakuSettingsSection,
+  }))
+);
+const GeneralSettingsSection = lazy(() =>
+  import('@/components/settings/GeneralSettingsSection').then((m) => ({
+    default: m.GeneralSettingsSection,
+  }))
+);
+const LiveSettingsSection = lazy(() =>
+  import('@/components/settings/LiveSettingsSection').then((m) => ({
+    default: m.LiveSettingsSection,
+  }))
+);
+const PansouSettingsSection = lazy(() =>
+  import('@/components/settings/PansouSettingsSection').then((m) => ({
+    default: m.PansouSettingsSection,
+  }))
+);
+const QuarkSettingsSection = lazy(() =>
+  import('@/components/settings/QuarkSettingsSection').then((m) => ({
+    default: m.QuarkSettingsSection,
+  }))
+);
+const SchedulerSettingsSection = lazy(() =>
+  import('@/components/settings/SchedulerSettingsSection').then((m) => ({
+    default: m.SchedulerSettingsSection,
+  }))
+);
+const SourcesSettingsSection = lazy(() =>
+  import('@/components/settings/SourcesSettingsSection').then((m) => ({
+    default: m.SourcesSettingsSection,
+  }))
+);
+const SystemSettingsSection = lazy(() =>
+  import('@/components/settings/SystemSettingsSection').then((m) => ({
+    default: m.SystemSettingsSection,
+  }))
+);
+const TmdbSettingsSection = lazy(() =>
+  import('@/components/settings/TmdbSettingsSection').then((m) => ({
+    default: m.TmdbSettingsSection,
+  }))
+);
 
 interface SettingsPageProps {
   initialTab?: SettingsSectionId;
@@ -213,7 +254,16 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ initialTab = 'genera
             <h2 className="text-sm sm:text-base font-bold truncate">{activeMeta.label}</h2>
           </div>
 
-          {renderContent()}
+          <Suspense
+            fallback={
+              <div className="flex items-center justify-center py-16 text-xs text-gray-500 dark:text-gray-400">
+                <Loader2 className="w-4 h-4 animate-spin text-brand-500 mr-2" />
+                <span>加载设置分区中...</span>
+              </div>
+            }
+          >
+            {renderContent()}
+          </Suspense>
         </section>
       </div>
 

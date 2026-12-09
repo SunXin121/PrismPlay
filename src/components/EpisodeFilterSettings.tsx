@@ -11,6 +11,8 @@ import {
 } from 'lucide-react';
 import { BatchActionBar } from '@/components/BatchActionBar';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { Modal } from '@/components/Modal';
+import { useBatchSelection } from '@/hooks/useBatchSelection';
 import { getErrorMessage } from '@/lib/api';
 import { useApp } from '@/store/appStore';
 import { Select } from './Select';
@@ -42,34 +44,32 @@ export const EpisodeFilterSettings: React.FC<EpisodeFilterSettingsProps> = ({
   const [keyword, setKeyword] = useState('');
   const [ruleType, setRuleType] = useState<'normal' | 'regex'>('normal');
   const [error, setError] = useState('');
-  const [batchMode, setBatchMode] = useState(false);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [saving, setSaving] = useState(false);
   const [confirmDeleteSelectedOpen, setConfirmDeleteSelectedOpen] = useState(false);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
 
+  const ruleIds = useMemo(() => config.rules.map((r) => r.id), [config.rules]);
+  const batch = useBatchSelection(ruleIds);
+  const {
+    batchMode,
+    selectedKeys: selectedIds,
+    setSelectedKeys: setSelectedIds,
+    allVisibleSelected: allSelected,
+    toggleSelect: toggleSelectId,
+    toggleSelectAll: handleToggleSelectAll,
+    invertSelection: handleInvertSelection,
+    clearSelection,
+    enterBatchMode,
+    exitBatchMode,
+  } = batch;
+
   useEffect(() => {
     if (!open) {
-      setBatchMode(false);
-      setSelectedIds(new Set());
+      exitBatchMode();
       setConfirmDeleteSelectedOpen(false);
       setConfirmClearOpen(false);
     }
-  }, [open]);
-
-  useEffect(() => {
-    const existing = new Set(config.rules.map((r) => r.id));
-    setSelectedIds((prev) => {
-      if (prev.size === 0) return prev;
-      let changed = false;
-      const next = new Set<string>();
-      for (const id of prev) {
-        if (existing.has(id)) next.add(id);
-        else changed = true;
-      }
-      return changed ? next : prev;
-    });
-  }, [config.rules]);
+  }, [open, exitBatchMode]);
 
   const missingPresets = useMemo(
     () =>
@@ -94,9 +94,6 @@ export const EpisodeFilterSettings: React.FC<EpisodeFilterSettingsProps> = ({
     [selectedRules]
   );
 
-  const allSelected =
-    config.rules.length > 0 && selectedRules.length === config.rules.length;
-
   if (!open) return null;
 
   const commitSave = async (
@@ -117,36 +114,8 @@ export const EpisodeFilterSettings: React.FC<EpisodeFilterSettingsProps> = ({
     }
   };
 
-  const toggleSelectId = (id: string) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  };
-
-  const handleToggleSelectAll = () => {
-    if (allSelected) {
-      setSelectedIds(new Set());
-    } else {
-      setSelectedIds(new Set(config.rules.map((r) => r.id)));
-    }
-  };
-
-  const handleInvertSelection = () => {
-    setSelectedIds((prev) => {
-      const next = new Set<string>();
-      for (const r of config.rules) {
-        if (!prev.has(r.id)) next.add(r.id);
-      }
-      return next;
-    });
-  };
-
   const handleExitBatch = () => {
-    setBatchMode(false);
-    setSelectedIds(new Set());
+    exitBatchMode();
     setConfirmDeleteSelectedOpen(false);
   };
 
@@ -207,9 +176,9 @@ export const EpisodeFilterSettings: React.FC<EpisodeFilterSettingsProps> = ({
       'info'
     );
     if (ok) {
-      setSelectedIds(new Set());
+      clearSelection();
       setConfirmDeleteSelectedOpen(false);
-      if (remaining.length === 0) setBatchMode(false);
+      if (remaining.length === 0) exitBatchMode();
     }
   };
 
@@ -280,25 +249,20 @@ export const EpisodeFilterSettings: React.FC<EpisodeFilterSettingsProps> = ({
       'info'
     );
     if (ok) {
-      setSelectedIds(new Set());
-      setBatchMode(false);
+      exitBatchMode();
       setConfirmClearOpen(false);
     }
   };
 
   return (
     <>
-      <div
-        className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
-        onClick={() => {
-          if (confirmDeleteSelectedOpen || confirmClearOpen || saving) return;
-          onClose();
-        }}
+      <Modal
+        open={open}
+        onClose={onClose}
+        disableDismiss={confirmDeleteSelectedOpen || confirmClearOpen || saving}
+        panelClassName="max-w-lg overflow-hidden"
+        ariaLabel="选集过滤规则"
       >
-        <div
-          onClick={(e) => e.stopPropagation()}
-          className="w-full max-w-lg rounded-2xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 shadow-2xl overflow-hidden text-gray-900 dark:text-gray-100"
-        >
         <div className="flex items-center justify-between px-4 py-3 border-b border-gray-200/80 dark:border-gray-800">
           <div className="flex items-center gap-2">
             <Filter className="w-4 h-4 text-brand-500" />
@@ -417,8 +381,7 @@ export const EpisodeFilterSettings: React.FC<EpisodeFilterSettingsProps> = ({
                     if (batchMode) {
                       handleExitBatch();
                     } else {
-                      setBatchMode(true);
-                      setSelectedIds(new Set());
+                      enterBatchMode();
                     }
                   }}
                   className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-medium border transition-colors disabled:opacity-45 ${
@@ -440,7 +403,7 @@ export const EpisodeFilterSettings: React.FC<EpisodeFilterSettingsProps> = ({
                   allSelected={allSelected}
                   onToggleSelectAll={handleToggleSelectAll}
                   onInvertSelection={handleInvertSelection}
-                  onClearSelection={() => setSelectedIds(new Set())}
+                  onClearSelection={clearSelection}
                   onExit={handleExitBatch}
                   busy={saving}
                 >
@@ -583,8 +546,7 @@ export const EpisodeFilterSettings: React.FC<EpisodeFilterSettingsProps> = ({
             完成
           </button>
         </div>
-        </div>
-      </div>
+      </Modal>
 
       <ConfirmDialog
         open={confirmDeleteSelectedOpen}

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown } from 'lucide-react';
+import { Z_LAYERS } from '@/lib/zIndex';
 
 export interface SelectOption<T extends string = string> {
   value: T;
@@ -329,7 +330,7 @@ export function Select<T extends string = string>({
               backdropFilter: 'blur(18px)',
               WebkitBackdropFilter: 'blur(18px)',
             }}
-            className={`fixed z-[9990] overflow-y-auto overscroll-contain rounded-xl border p-1.5 space-y-0.5 focus:outline-none ${
+            className={`fixed ${Z_LAYERS.POPOVER} overflow-y-auto overscroll-contain rounded-xl border p-1.5 space-y-0.5 focus:outline-none ${
               pos.placement === 'top' ? 'moon-select-pop-up' : 'moon-select-pop-down'
             } ${
               isDarkMenu

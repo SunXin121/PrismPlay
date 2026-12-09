@@ -120,7 +120,7 @@ function buildThemeCss(opts: {
   --theme-border: ${opts.lightBorder};
   --theme-bg-light-grad: ${opts.lightGrad};
 }
-:root:not(.dark) body:not(.mpv-cutout-active) {
+:root:not(.dark):not(.prism-embedded-active) body {
   background: var(--theme-bg-light-grad);
   background-color: var(--theme-bg);
 }
@@ -136,7 +136,7 @@ function buildThemeCss(opts: {
   --theme-border: ${opts.darkBorder};
   --theme-bg-dark-grad: ${opts.darkGrad};
 }
-.dark body:not(.mpv-cutout-active) {
+:root.dark:not(.prism-embedded-active) body {
   background: var(--theme-bg-dark-grad);
   background-color: var(--theme-bg);
 }

@@ -135,9 +135,13 @@ function cleanStagedBinaries() {
   }
 }
 
-function tryExec(cmd, args) {
+function tryExec(cmd, args, extraEnv) {
   try {
-    return execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    return execFileSync(cmd, args, {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: extraEnv ? { ...process.env, ...extraEnv } : process.env,
+    });
   } catch {
     return null;
   }
@@ -264,6 +268,7 @@ function stageLinux() {
   const realMpv = fs.realpathSync(libmpvPath);
   const stat = fs.statSync(realMpv);
   const entryName = path.basename(libmpvPath);
+  const customDir = process.env.MPV_LIB_DIR?.trim() || '';
   const prev = readManifest();
   if (
     !FORCE &&
@@ -271,6 +276,7 @@ function stageLinux() {
     prev.platform === 'linux' &&
     prev.arch === process.arch &&
     prev.mode === mode &&
+    (prev.customDir || '') === customDir &&
     prev.sourceRealPath === realMpv &&
     prev.sourceSize === stat.size &&
     prev.sourceMtimeMs === stat.mtimeMs &&
@@ -282,7 +288,6 @@ function stageLinux() {
     return;
   }
 
-  const customDir = process.env.MPV_LIB_DIR?.trim();
   const hostWebkitDeps = new Set();
   if (mode === 'slim' && !customDir) {
     const webkitLib = findLinuxLib('libwebkit2gtk-4.1.so.0');
@@ -297,7 +302,14 @@ function stageLinux() {
     }
   }
 
-  const lddOut = tryExec('ldd', [realMpv]);
+  const lddEnv = customDir
+    ? {
+        LD_LIBRARY_PATH: [customDir, process.env.LD_LIBRARY_PATH]
+          .filter(Boolean)
+          .join(path.delimiter),
+      }
+    : undefined;
+  const lddOut = tryExec('ldd', [realMpv], lddEnv);
   if (!lddOut) {
     throw new Error(`Failed to run ldd on ${realMpv}`);
   }
@@ -346,6 +358,7 @@ function stageLinux() {
     platform: 'linux',
     arch: process.arch,
     mode,
+    customDir,
     entry: entryName,
     sourceRealPath: realMpv,
     sourceSize: stat.size,
@@ -513,12 +526,19 @@ function stageWindows() {
   }
 
   cleanStagedBinaries();
-  const dlls = customDir
-    ? fs
-        .readdirSync(foundDir)
-        .filter((f) => f.toLowerCase().endsWith('.dll'))
-        .map((f) => path.join(foundDir, f))
-    : [foundPath];
+  const WIN_EXCLUDE_DLL_PREFIXES = ['d3dcompiler_', 'dxcompiler', 'dxil', 'opengl32', 'vulkan-1'];
+  const dlls = fs
+    .readdirSync(foundDir)
+    .filter((f) => {
+      const lower = f.toLowerCase();
+      if (!lower.endsWith('.dll')) return false;
+      if (!customDir && WIN_EXCLUDE_DLL_PREFIXES.some((p) => lower.startsWith(p))) return false;
+      return true;
+    })
+    .map((f) => path.join(foundDir, f));
+  if (dlls.length === 0) {
+    dlls.push(foundPath);
+  }
 
   let totalBytes = 0;
   for (const dll of dlls) {

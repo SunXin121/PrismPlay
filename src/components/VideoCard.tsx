@@ -13,6 +13,7 @@ import {
   Star,
   Trash2,
 } from 'lucide-react';
+import { Z_LAYERS } from '@/lib/zIndex';
 import { useApp } from '@/store/appStore';
 import type { RateBadgeStyle } from '@/types';
 
@@ -443,7 +444,7 @@ export const VideoCard: React.FC<VideoCardProps> = React.memo(({
         typeof document !== 'undefined' &&
         createPortal(
           <div
-            className="fixed z-[9990] pointer-events-none max-w-xs px-2.5 py-1.5 rounded-lg bg-gray-950/95 text-white text-xs shadow-xl border border-white/15 backdrop-blur-md"
+            className={`fixed ${Z_LAYERS.TOOLTIP} pointer-events-none max-w-xs px-2.5 py-1.5 rounded-lg bg-gray-950/95 text-white text-xs shadow-xl border border-white/15 backdrop-blur-md`}
             style={{
               left: titlePopup.x,
               top: titlePopup.y,
@@ -468,7 +469,7 @@ export const VideoCard: React.FC<VideoCardProps> = React.memo(({
             ref={menuRef}
             onClick={(e) => e.stopPropagation()}
             onContextMenu={(e) => e.preventDefault()}
-            className="fixed z-[9995] w-56 rounded-xl bg-white/95 dark:bg-gray-900/95 border border-gray-200 dark:border-gray-700/80 shadow-2xl backdrop-blur-xl py-1.5 text-xs text-gray-800 dark:text-gray-100"
+            className={`fixed ${Z_LAYERS.CONTEXT_MENU} w-56 rounded-xl bg-white/95 dark:bg-gray-900/95 border border-gray-200 dark:border-gray-700/80 shadow-2xl backdrop-blur-xl py-1.5 text-xs text-gray-800 dark:text-gray-100`}
             style={{ left: ctxMenu.x, top: ctxMenu.y }}
           >
             <div className="px-3 py-1.5 border-b border-gray-200/70 dark:border-gray-800">

@@ -35,6 +35,11 @@ export default {
           500: 'rgb(var(--brand2-500) / <alpha-value>)',
           600: 'rgb(var(--brand2-600) / <alpha-value>)',
         },
+        'theme-bg': 'var(--theme-bg)',
+        'theme-surface': 'var(--theme-bg-secondary)',
+        'theme-text': 'var(--theme-text)',
+        'theme-muted': 'var(--theme-text-secondary)',
+        'theme-border': 'var(--theme-border)',
       },
       opacity: {
         8: '0.08',

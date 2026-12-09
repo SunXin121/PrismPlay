@@ -32,6 +32,7 @@ import {
   getErrorMessage,
   isTauriRuntime,
 } from '@/lib/api';
+import { buildCorrectionKeys } from '@/lib/episodeUtils';
 import { extractYear } from '@/lib/format';
 import { useApp } from '@/store/appStore';
 import type {
@@ -76,13 +77,17 @@ export const DetailPage: React.FC<DetailPageProps> = ({
     useApp();
   const hasTmdb = Boolean(settings.tmdb.apiKey.trim());
 
-  const correctionKey = useMemo(() => {
-    if (id && id > 0) return `tmdb:${mediaType}:${id}`;
-    if (doubanId?.trim()) return `douban:${doubanId.trim()}`;
-    if (bangumiId && bangumiId > 0) return `bgm:${bangumiId}`;
-    const t = (initialTitle || seed?.title || '').trim().toLowerCase();
-    return t ? `title:${mediaType}:${t}` : `unknown:${mediaType}`;
-  }, [bangumiId, doubanId, id, initialTitle, mediaType, seed?.title]);
+  const correctionKey = useMemo(
+    () =>
+      buildCorrectionKeys({
+        mediaType,
+        tmdbId: id,
+        doubanId: doubanId || seed?.doubanId,
+        bangumiId: bangumiId || seed?.bangumiId,
+        title: initialTitle || seed?.title,
+      }).primaryKey,
+    [bangumiId, doubanId, id, initialTitle, mediaType, seed?.bangumiId, seed?.doubanId, seed?.title]
+  );
 
   const [correction, setCorrection] = useState<MetadataCorrection | null>(null);
   const [corrLoaded, setCorrLoaded] = useState(false);
@@ -307,11 +312,24 @@ export const DetailPage: React.FC<DetailPageProps> = ({
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
-    api
-      .getEpisodeTitleCorrection(epCorrectionKey)
-      .then((c) => setEpCorrection(c))
-      .catch(() => setEpCorrection(null));
-  }, [epCorrectionKey]);
+    let cancelled = false;
+    (async () => {
+      const candidates =
+        selectedSeason === 1 ? [epCorrectionKey, correctionKey] : [epCorrectionKey];
+      for (const key of candidates) {
+        const found = await api.getEpisodeTitleCorrection(key).catch(() => null);
+        if (cancelled) return;
+        if (found) {
+          setEpCorrection(found);
+          return;
+        }
+      }
+      if (!cancelled) setEpCorrection(null);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [correctionKey, epCorrectionKey, selectedSeason]);
 
   useEffect(() => {
     if (!isTauriRuntime() || activeMt !== 'tv' || !tmdbDetail || !hasTmdb) return;

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   CheckCircle2,
   CheckSquare,
@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { BatchActionBar } from '@/components/BatchActionBar';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { useBatchSelection } from '@/hooks/useBatchSelection';
 import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
 import { useApp } from '@/store/appStore';
 import type { AdFilterConfig, AdFilterTestResult, AppSettings } from '@/types';
@@ -63,9 +64,21 @@ export const AdFilterTab: React.FC<AdFilterTabProps> = ({ setDraft }) => {
   const [saving, setSaving] = useState(false);
 
   // Multi-select batch state for custom keywords
-  const [batchMode, setBatchMode] = useState(false);
-  const [selectedKeywords, setSelectedKeywords] = useState<Set<string>>(() => new Set());
   const [confirmAction, setConfirmAction] = useState<'selected' | 'all' | null>(null);
+
+  const kwBatch = useBatchSelection(cfg.customKeywords);
+  const {
+    batchMode,
+    selectedKeys: selectedKeywords,
+    selectedVisibleKeys: selectedKeywordList,
+    allVisibleSelected: allKeywordsSelected,
+    toggleSelect: toggleKeyword,
+    toggleSelectAll: handleToggleSelectAll,
+    invertSelection: handleInvertSelection,
+    clearSelection: clearKeywordSelection,
+    enterBatchMode,
+    exitBatchMode,
+  } = kwBatch;
 
   // Test workbench state
   const [testSource, setTestSource] = useState('bfzy');
@@ -140,56 +153,6 @@ export const AdFilterTab: React.FC<AdFilterTabProps> = ({ setDraft }) => {
     }
   };
 
-  useEffect(() => {
-    if (selectedKeywords.size === 0) return;
-    const valid = new Set(cfg.customKeywords);
-    setSelectedKeywords((prev) => {
-      let changed = false;
-      const next = new Set<string>();
-      for (const kw of prev) {
-        if (valid.has(kw)) next.add(kw);
-        else changed = true;
-      }
-      return changed ? next : prev;
-    });
-  }, [cfg.customKeywords, selectedKeywords.size]);
-
-  const selectedKeywordList = useMemo(
-    () => cfg.customKeywords.filter((kw) => selectedKeywords.has(kw)),
-    [cfg.customKeywords, selectedKeywords]
-  );
-  const allKeywordsSelected =
-    cfg.customKeywords.length > 0 &&
-    cfg.customKeywords.every((kw) => selectedKeywords.has(kw));
-
-  const exitBatchMode = useCallback(() => {
-    setBatchMode(false);
-    setSelectedKeywords(new Set());
-  }, []);
-
-  const toggleKeyword = useCallback((kw: string) => {
-    setSelectedKeywords((prev) => {
-      const next = new Set(prev);
-      if (next.has(kw)) next.delete(kw);
-      else next.add(kw);
-      return next;
-    });
-  }, []);
-
-  const handleToggleSelectAll = useCallback(() => {
-    setSelectedKeywords(allKeywordsSelected ? new Set() : new Set(cfg.customKeywords));
-  }, [allKeywordsSelected, cfg.customKeywords]);
-
-  const handleInvertSelection = useCallback(() => {
-    setSelectedKeywords((prev) => {
-      const next = new Set<string>();
-      for (const kw of cfg.customKeywords) {
-        if (!prev.has(kw)) next.add(kw);
-      }
-      return next;
-    });
-  }, [cfg.customKeywords]);
-
   const addKeyword = () => {
     const parts = newKeyword
       .split(/[,，;；\r\n]+/)
@@ -232,7 +195,7 @@ export const AdFilterTab: React.FC<AdFilterTabProps> = ({ setDraft }) => {
           ...p,
           customKeywords: p.customKeywords.filter((kw) => !drop.has(kw)),
         }));
-        setSelectedKeywords(new Set());
+        clearKeywordSelection();
         showToast(`已移除 ${count} 个关键字，请点击右上角「保存」生效`, 'info');
       }
     } else if (confirmAction === 'all') {
@@ -322,7 +285,7 @@ export const AdFilterTab: React.FC<AdFilterTabProps> = ({ setDraft }) => {
             {(cfg.customKeywords.length > 0 || batchMode) && (
               <button
                 type="button"
-                onClick={() => (batchMode ? exitBatchMode() : setBatchMode(true))}
+                onClick={() => (batchMode ? exitBatchMode() : enterBatchMode())}
                 className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors ${
                   batchMode
                     ? 'bg-brand-500/15 text-brand-700 dark:text-brand-300 border-brand-500/40'
@@ -366,7 +329,7 @@ export const AdFilterTab: React.FC<AdFilterTabProps> = ({ setDraft }) => {
               allSelected={allKeywordsSelected}
               onToggleSelectAll={handleToggleSelectAll}
               onInvertSelection={handleInvertSelection}
-              onClearSelection={() => setSelectedKeywords(new Set())}
+              onClearSelection={clearKeywordSelection}
               onExit={exitBatchMode}
               hint="点击下方标签切换选中"
             >

@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, CheckSquare, Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { BatchActionBar } from '@/components/BatchActionBar';
 import { CapsuleSwitch } from '@/components/CapsuleSwitch';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Select } from '@/components/Select';
+import { useBatchSelection } from '@/hooks/useBatchSelection';
 import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
 import { useApp } from '@/store/appStore';
 import {
@@ -60,8 +61,6 @@ export const TmdbSettingsSection: React.FC<SettingsSectionProps> = ({
   const [clearingCache, setClearingCache] = useState(false);
 
   // Multi-select batch state for custom categories
-  const [batchMode, setBatchMode] = useState(false);
-  const [selectedCatKeys, setSelectedCatKeys] = useState<Set<string>>(() => new Set());
   const [confirmCatAction, setConfirmCatAction] = useState<'selected' | 'all' | null>(null);
 
   const getCatKey = (cat: { type: string; query: string }) => `${cat.type}::${cat.query}`;
@@ -70,6 +69,21 @@ export const TmdbSettingsSection: React.FC<SettingsSectionProps> = ({
     () => Array.from(new Set(draft.customCategories.map((c) => getCatKey(c)))),
     [draft.customCategories]
   );
+
+  const catBatch = useBatchSelection(customCatKeys);
+  const {
+    batchMode,
+    selectedKeys: selectedCatKeys,
+    selectedVisibleKeys: selectedVisibleCatKeys,
+    allVisibleSelected: allCatsSelected,
+    toggleSelect: toggleCatKey,
+    toggleSelectAll: handleToggleSelectAll,
+    invertSelection: handleInvertSelection,
+    clearSelection: clearCatSelection,
+    enterBatchMode,
+    exitBatchMode,
+  } = catBatch;
+  const selectedCatCount = selectedVisibleCatKeys.length;
 
   const unaddedPresets = useMemo(
     () =>
@@ -81,59 +95,9 @@ export const TmdbSettingsSection: React.FC<SettingsSectionProps> = ({
 
   useEffect(() => {
     if (subTab !== 'custom') {
-      setBatchMode(false);
-      setSelectedCatKeys(new Set());
+      exitBatchMode();
     }
-  }, [subTab]);
-
-  useEffect(() => {
-    if (selectedCatKeys.size === 0) return;
-    const valid = new Set(customCatKeys);
-    setSelectedCatKeys((prev) => {
-      let changed = false;
-      const next = new Set<string>();
-      for (const k of prev) {
-        if (valid.has(k)) next.add(k);
-        else changed = true;
-      }
-      return changed ? next : prev;
-    });
-  }, [customCatKeys, selectedCatKeys.size]);
-
-  const selectedCatCount = useMemo(
-    () => customCatKeys.filter((k) => selectedCatKeys.has(k)).length,
-    [customCatKeys, selectedCatKeys]
-  );
-  const allCatsSelected =
-    customCatKeys.length > 0 && customCatKeys.every((k) => selectedCatKeys.has(k));
-
-  const exitBatchMode = useCallback(() => {
-    setBatchMode(false);
-    setSelectedCatKeys(new Set());
-  }, []);
-
-  const toggleCatKey = useCallback((key: string) => {
-    setSelectedCatKeys((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  }, []);
-
-  const handleToggleSelectAll = useCallback(() => {
-    setSelectedCatKeys(allCatsSelected ? new Set() : new Set(customCatKeys));
-  }, [allCatsSelected, customCatKeys]);
-
-  const handleInvertSelection = useCallback(() => {
-    setSelectedCatKeys((prev) => {
-      const next = new Set<string>();
-      for (const k of customCatKeys) {
-        if (!prev.has(k)) next.add(k);
-      }
-      return next;
-    });
-  }, [customCatKeys]);
+  }, [subTab, exitBatchMode]);
 
   const handleAddAllPresets = () => {
     if (unaddedPresets.length === 0) {
@@ -165,7 +129,7 @@ export const TmdbSettingsSection: React.FC<SettingsSectionProps> = ({
           ...prev,
           customCategories: prev.customCategories.filter((c) => !toRemove.has(getCatKey(c))),
         }));
-        setSelectedCatKeys(new Set());
+        clearCatSelection();
         showToast(`已移除 ${removedCount} 个自定义分类，记得保存设置`, 'info');
       }
     } else if (confirmCatAction === 'all') {
@@ -723,7 +687,7 @@ export const TmdbSettingsSection: React.FC<SettingsSectionProps> = ({
             <button
               type="button"
               disabled={draft.customCategories.length === 0 && !batchMode}
-              onClick={() => (batchMode ? exitBatchMode() : setBatchMode(true))}
+              onClick={() => (batchMode ? exitBatchMode() : enterBatchMode())}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors disabled:opacity-45 ${
                 batchMode
                   ? 'bg-brand-500/15 text-brand-700 dark:text-brand-300 border-brand-500/40'
@@ -824,7 +788,7 @@ export const TmdbSettingsSection: React.FC<SettingsSectionProps> = ({
               allSelected={allCatsSelected}
               onToggleSelectAll={handleToggleSelectAll}
               onInvertSelection={handleInvertSelection}
-              onClearSelection={() => setSelectedCatKeys(new Set())}
+              onClearSelection={clearCatSelection}
               onExit={exitBatchMode}
             >
               <button

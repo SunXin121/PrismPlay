@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { BatchActionBar } from '@/components/BatchActionBar';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { useBatchSelection } from '@/hooks/useBatchSelection';
 import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
 import { formatBytes, formatSpeed } from '@/lib/format';
 import { pickOpenDirectory } from '@/lib/tauri';
@@ -36,8 +37,6 @@ export const DownloadsPage: React.FC = () => {
   const [deletingSingle, setDeletingSingle] = useState(false);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [clearingCompleted, setClearingCompleted] = useState(false);
-  const [batchMode, setBatchMode] = useState(false);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [batchBusy, setBatchBusy] = useState(false);
   const [confirmBatchDeleteOpen, setConfirmBatchDeleteOpen] = useState(false);
   const [batchDeleteWithFile, setBatchDeleteWithFile] = useState(false);
@@ -45,19 +44,8 @@ export const DownloadsPage: React.FC = () => {
   const loadTasks = useCallback(async () => {
     if (!isTauriRuntime()) return;
     try {
-      const [list, dir] = await Promise.all([refreshDownloads(), api.downloadGetRootDir()]);
+      const [, dir] = await Promise.all([refreshDownloads(), api.downloadGetRootDir()]);
       setRootDir(dir);
-      const existing = new Set(list.map((t) => t.id));
-      setSelectedIds((prev) => {
-        if (prev.size === 0) return prev;
-        let changed = false;
-        const next = new Set<string>();
-        for (const id of prev) {
-          if (existing.has(id)) next.add(id);
-          else changed = true;
-        }
-        return changed ? next : prev;
-      });
     } catch (e) {
       showToast(getErrorMessage(e, '加载下载列表失败'), 'error');
     }
@@ -105,15 +93,27 @@ export const DownloadsPage: React.FC = () => {
     [tasks]
   );
 
+  const allTaskIds = useMemo(() => tasks.map((t) => t.id), [tasks]);
   const visibleIds = useMemo(() => visible.map((t) => t.id), [visible]);
+
+  const batch = useBatchSelection(visibleIds, allTaskIds);
+  const {
+    batchMode,
+    selectedKeys: selectedIds,
+    allVisibleSelected,
+    toggleSelect: toggleSelectId,
+    toggleSelectAll: handleToggleSelectAll,
+    invertSelection: handleInvertSelection,
+    clearSelection: handleClearSelection,
+    unselectMany: pruneSelected,
+    enterBatchMode,
+    exitBatchMode,
+  } = batch;
 
   const selectedVisibleTasks = useMemo(
     () => visible.filter((t) => selectedIds.has(t.id)),
     [visible, selectedIds]
   );
-
-  const allVisibleSelected =
-    visible.length > 0 && selectedVisibleTasks.length === visible.length;
 
   const selectedPausable = useMemo(
     () =>
@@ -139,59 +139,9 @@ export const DownloadsPage: React.FC = () => {
     [selectedVisibleTasks]
   );
 
-  const toggleSelectId = (id: string) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  };
-
-  const handleToggleSelectAll = () => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (allVisibleSelected) {
-        for (const id of visibleIds) next.delete(id);
-      } else {
-        for (const id of visibleIds) next.add(id);
-      }
-      return next;
-    });
-  };
-
-  const handleInvertSelection = () => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      for (const id of visibleIds) {
-        if (next.has(id)) next.delete(id);
-        else next.add(id);
-      }
-      return next;
-    });
-  };
-
-  const handleClearSelection = () => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      for (const id of visibleIds) next.delete(id);
-      return next;
-    });
-  };
-
   const handleExitBatch = () => {
-    setBatchMode(false);
-    setSelectedIds(new Set());
+    exitBatchMode();
     setConfirmBatchDeleteOpen(false);
-  };
-
-  const pruneSelected = (ids: string[]) => {
-    if (ids.length === 0) return;
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      for (const id of ids) next.delete(id);
-      return next;
-    });
   };
 
   const runTaskBatch = async (
@@ -245,7 +195,7 @@ export const DownloadsPage: React.FC = () => {
     );
     setConfirmBatchDeleteOpen(false);
     if (failed === 0 && succeeded >= visible.length) {
-      setBatchMode(false);
+      exitBatchMode();
     }
   };
 
@@ -522,8 +472,7 @@ export const DownloadsPage: React.FC = () => {
                 if (batchMode) {
                   handleExitBatch();
                 } else {
-                  setBatchMode(true);
-                  setSelectedIds(new Set());
+                  enterBatchMode();
                 }
               }}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-medium border transition-colors disabled:opacity-45 ${

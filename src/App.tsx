@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
+import { Loader2 } from 'lucide-react';
 import { DownloadBubble } from '@/components/DownloadBubble';
 import { GlobalErrorIndicator } from '@/components/GlobalErrorIndicator';
 import { NotificationPanel } from '@/components/NotificationPanel';
@@ -6,22 +7,60 @@ import { PageLayout } from '@/components/PageLayout';
 import { QuickPlayModal } from '@/components/QuickPlayModal';
 import { ToastContainer } from '@/components/Toast';
 import { TopProgressBar } from '@/components/TopProgressBar';
-import { AdvancedRecommendationPage } from '@/pages/AdvancedRecommendationPage';
-import { DetailPage } from '@/pages/DetailPage';
-import { DiscoverPage } from '@/pages/DiscoverPage';
-import { DownloadsPage } from '@/pages/DownloadsPage';
-import { DuanjuPage } from '@/pages/DuanjuPage';
-import { DuanjuPlayPage } from '@/pages/DuanjuPlayPage';
 import { HomePage } from '@/pages/HomePage';
-import { LibraryPage } from '@/pages/LibraryPage';
-import { LivePage } from '@/pages/LivePage';
-import { PlayPage } from '@/pages/PlayPage';
-import { SearchPage } from '@/pages/SearchPage';
-import { SettingsPage } from '@/pages/SettingsPage';
-import { SourceSearchPage } from '@/pages/SourceSearchPage';
-import { WarningPage } from '@/pages/WarningPage';
-import { WebLivePage } from '@/pages/WebLivePage';
 import { useApp } from '@/store/appStore';
+
+const AdvancedRecommendationPage = lazy(() =>
+  import('@/pages/AdvancedRecommendationPage').then((m) => ({
+    default: m.AdvancedRecommendationPage,
+  }))
+);
+const DetailPage = lazy(() =>
+  import('@/pages/DetailPage').then((m) => ({ default: m.DetailPage }))
+);
+const DiscoverPage = lazy(() =>
+  import('@/pages/DiscoverPage').then((m) => ({ default: m.DiscoverPage }))
+);
+const DownloadsPage = lazy(() =>
+  import('@/pages/DownloadsPage').then((m) => ({ default: m.DownloadsPage }))
+);
+const DuanjuPage = lazy(() =>
+  import('@/pages/DuanjuPage').then((m) => ({ default: m.DuanjuPage }))
+);
+const DuanjuPlayPage = lazy(() =>
+  import('@/pages/DuanjuPlayPage').then((m) => ({ default: m.DuanjuPlayPage }))
+);
+const LibraryPage = lazy(() =>
+  import('@/pages/LibraryPage').then((m) => ({ default: m.LibraryPage }))
+);
+const LivePage = lazy(() =>
+  import('@/pages/LivePage').then((m) => ({ default: m.LivePage }))
+);
+const PlayPage = lazy(() =>
+  import('@/pages/PlayPage').then((m) => ({ default: m.PlayPage }))
+);
+const SearchPage = lazy(() =>
+  import('@/pages/SearchPage').then((m) => ({ default: m.SearchPage }))
+);
+const SettingsPage = lazy(() =>
+  import('@/pages/SettingsPage').then((m) => ({ default: m.SettingsPage }))
+);
+const SourceSearchPage = lazy(() =>
+  import('@/pages/SourceSearchPage').then((m) => ({ default: m.SourceSearchPage }))
+);
+const WarningPage = lazy(() =>
+  import('@/pages/WarningPage').then((m) => ({ default: m.WarningPage }))
+);
+const WebLivePage = lazy(() =>
+  import('@/pages/WebLivePage').then((m) => ({ default: m.WebLivePage }))
+);
+
+const RouteLoadingFallback: React.FC = () => (
+  <div className="flex items-center justify-center py-24 text-xs text-gray-500 dark:text-gray-400">
+    <Loader2 className="w-5 h-5 animate-spin text-brand-500 mr-2" />
+    <span>加载页面模块中...</span>
+  </div>
+);
 
 export const App: React.FC = () => {
   const { route, notificationPanelOpen, setNotificationPanelOpen } = useApp();
@@ -111,7 +150,7 @@ export const App: React.FC = () => {
       <TopProgressBar />
       <GlobalErrorIndicator />
       <PageLayout>
-        {renderPage()}
+        <Suspense fallback={<RouteLoadingFallback />}>{renderPage()}</Suspense>
         <DownloadBubble />
         <NotificationPanel
           open={notificationPanelOpen}

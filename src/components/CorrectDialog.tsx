@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { Check, Loader2, RotateCcw, Search, Sparkles, X } from 'lucide-react';
 import { CapsuleSwitch } from '@/components/CapsuleSwitch';
+import { Modal } from '@/components/Modal';
 import { Select } from '@/components/Select';
 import {
   api,
@@ -92,15 +92,6 @@ export const CorrectDialog: React.FC<CorrectDialogProps> = ({
     });
   }, [open, correctionKey, currentTitle, currentYear, currentMediaType, existing]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
-
   const handleSearch = async (e?: React.FormEvent) => {
     e?.preventDefault();
     const q = query.trim();
@@ -158,17 +149,14 @@ export const CorrectDialog: React.FC<CorrectDialogProps> = ({
     }
   };
 
-  if (!open || typeof document === 'undefined') return null;
-
-  return createPortal(
-    <div
-      onClick={onClose}
-      className="fixed inset-0 z-[10002] flex items-center justify-center bg-black/65 backdrop-blur-sm p-4 animate-fade-in"
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      disableDismiss={saving}
+      backdropClassName="items-center justify-center p-4 bg-black/65"
+      panelClassName="max-w-2xl max-h-[88vh] overflow-hidden flex flex-col"
     >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-2xl max-h-[88vh] rounded-2xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 shadow-2xl overflow-hidden flex flex-col text-gray-900 dark:text-gray-100"
-      >
         <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-gray-200 dark:border-gray-800">
           <div className="min-w-0">
             <h3 className="text-base font-bold flex items-center gap-2">
@@ -533,8 +521,6 @@ export const CorrectDialog: React.FC<CorrectDialogProps> = ({
             </div>
           )}
         </div>
-      </div>
-    </div>,
-    document.body
+    </Modal>
   );
 };

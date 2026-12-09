@@ -21,6 +21,7 @@ import {
 import { BatchActionBar } from '@/components/BatchActionBar';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Select } from '@/components/Select';
+import { useBatchSelection } from '@/hooks/useBatchSelection';
 import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
 import { useApp } from '@/store/appStore';
 import type {
@@ -54,8 +55,6 @@ export const TvBoxBridgeTab: React.FC<TvBoxBridgeTabProps> = ({ setDraft }) => {
   const [siteFilter, setSiteFilter] = useState('');
 
   // Multi-select batch state for discovered sites
-  const [batchMode, setBatchMode] = useState(false);
-  const [selectedSiteKeys, setSelectedSiteKeys] = useState<Set<string>>(() => new Set());
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchWarmProgress, setBatchWarmProgress] = useState<{
     completed: number;
@@ -389,54 +388,20 @@ export const TvBoxBridgeTab: React.FC<TvBoxBridgeTabProps> = ({ setDraft }) => {
     [filteredSites]
   );
 
-  useEffect(() => {
-    if (selectedSiteKeys.size === 0) return;
-    const valid = new Set(selectableSiteKeys);
-    setSelectedSiteKeys((prev) => {
-      let changed = false;
-      const next = new Set<string>();
-      for (const k of prev) {
-        if (valid.has(k)) next.add(k);
-        else changed = true;
-      }
-      return changed ? next : prev;
-    });
-  }, [selectableSiteKeys, selectedSiteKeys.size]);
-
-  const selectedKeysList = useMemo(
-    () => selectableSiteKeys.filter((k) => selectedSiteKeys.has(k)),
-    [selectableSiteKeys, selectedSiteKeys]
-  );
-  const allSelectableSelected =
-    selectableSiteKeys.length > 0 && selectableSiteKeys.every((k) => selectedSiteKeys.has(k));
-
-  const exitBatchMode = useCallback(() => {
-    setBatchMode(false);
-    setSelectedSiteKeys(new Set());
-  }, []);
-
-  const toggleSiteKey = useCallback((key: string) => {
-    setSelectedSiteKeys((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  }, []);
-
-  const handleToggleSelectAll = useCallback(() => {
-    setSelectedSiteKeys(allSelectableSelected ? new Set() : new Set(selectableSiteKeys));
-  }, [allSelectableSelected, selectableSiteKeys]);
-
-  const handleInvertSelection = useCallback(() => {
-    setSelectedSiteKeys((prev) => {
-      const next = new Set<string>();
-      for (const k of selectableSiteKeys) {
-        if (!prev.has(k)) next.add(k);
-      }
-      return next;
-    });
-  }, [selectableSiteKeys]);
+  const batch = useBatchSelection(selectableSiteKeys);
+  const {
+    batchMode,
+    selectedKeys: selectedSiteKeys,
+    selectedVisibleKeys: selectedKeysList,
+    allVisibleSelected: allSelectableSelected,
+    toggleSelect: toggleSiteKey,
+    toggleSelectAll: handleToggleSelectAll,
+    invertSelection: handleInvertSelection,
+    clearSelection: clearSiteSelection,
+    unselectMany: unselectSiteKeys,
+    enterBatchMode,
+    exitBatchMode,
+  } = batch;
 
   const handleBatchSetDisabled = async (disabled: boolean) => {
     if (selectedKeysList.length === 0) return;
@@ -448,7 +413,7 @@ export const TvBoxBridgeTab: React.FC<TvBoxBridgeTabProps> = ({ setDraft }) => {
       );
       await loadOverview(false);
       await refreshSourceMeta();
-      setSelectedSiteKeys(new Set());
+      clearSiteSelection();
       showToast(`已${disabled ? '禁用' : '启用'} ${affected} 个 TVBox 站点`, 'success');
     } catch (e) {
       showToast(getErrorMessage(e, `批量${disabled ? '禁用' : '启用'}站点失败`), 'error');
@@ -478,8 +443,7 @@ export const TvBoxBridgeTab: React.FC<TvBoxBridgeTabProps> = ({ setDraft }) => {
       }
       await loadOverview(true);
       if (succeeded.length > 0) {
-        const okSet = new Set(succeeded);
-        setSelectedSiteKeys((prev) => new Set([...prev].filter((k) => !okSet.has(k))));
+        unselectSiteKeys(succeeded);
       }
       showToast(
         `Spider 批量预热完成：成功 ${succeeded.length} 个${failed > 0 ? `，失败 ${failed} 个` : ''}`,
@@ -510,8 +474,7 @@ export const TvBoxBridgeTab: React.FC<TvBoxBridgeTabProps> = ({ setDraft }) => {
       }
       await loadOverview(false);
       if (succeeded.length > 0) {
-        const okSet = new Set(succeeded);
-        setSelectedSiteKeys((prev) => new Set([...prev].filter((k) => !okSet.has(k))));
+        unselectSiteKeys(succeeded);
       }
       showToast(
         `批量设置权重为 ${clamped}：成功 ${succeeded.length} 个${failed > 0 ? `，失败 ${failed} 个` : ''}`,
@@ -787,7 +750,7 @@ export const TvBoxBridgeTab: React.FC<TvBoxBridgeTabProps> = ({ setDraft }) => {
             <button
               type="button"
               disabled={(overview?.sites.length ?? 0) === 0 && !batchMode}
-              onClick={() => (batchMode ? exitBatchMode() : setBatchMode(true))}
+              onClick={() => (batchMode ? exitBatchMode() : enterBatchMode())}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors disabled:opacity-45 ${
                 batchMode
                   ? 'bg-brand-500/15 text-brand-700 dark:text-brand-300 border-brand-500/40'
@@ -814,7 +777,7 @@ export const TvBoxBridgeTab: React.FC<TvBoxBridgeTabProps> = ({ setDraft }) => {
             allSelected={allSelectableSelected}
             onToggleSelectAll={handleToggleSelectAll}
             onInvertSelection={handleInvertSelection}
-            onClearSelection={() => setSelectedSiteKeys(new Set())}
+            onClearSelection={clearSiteSelection}
             onExit={exitBatchMode}
             busy={batchBusy}
             hint={

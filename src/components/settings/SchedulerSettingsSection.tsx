@@ -12,6 +12,7 @@ import {
 import { BatchActionBar } from '@/components/BatchActionBar';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Select } from '@/components/Select';
+import { useBatchSelection } from '@/hooks/useBatchSelection';
 import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
 import { subscribeTauriEvent } from '@/lib/tauri';
 import { formatRelativeTime } from '@/lib/format';
@@ -36,8 +37,6 @@ export const SchedulerSettingsSection: React.FC = () => {
   const [triggeringId, setTriggeringId] = useState<string | null>(null);
 
   // Multi-select batch state for tasks & clear-logs confirm
-  const [batchMode, setBatchMode] = useState(false);
-  const [selectedTaskIds, setSelectedTaskIds] = useState<Set<string>>(() => new Set());
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchRunProgress, setBatchRunProgress] = useState<{
     completed: number;
@@ -119,55 +118,24 @@ export const SchedulerSettingsSection: React.FC = () => {
   };
 
   const taskIds = useMemo(() => tasks.map((t) => t.id), [tasks]);
-
-  useEffect(() => {
-    if (selectedTaskIds.size === 0) return;
-    const valid = new Set(taskIds);
-    setSelectedTaskIds((prev) => {
-      let changed = false;
-      const next = new Set<string>();
-      for (const id of prev) {
-        if (valid.has(id)) next.add(id);
-        else changed = true;
-      }
-      return changed ? next : prev;
-    });
-  }, [taskIds, selectedTaskIds.size]);
+  const batch = useBatchSelection(taskIds);
+  const {
+    batchMode,
+    selectedKeys: selectedTaskIds,
+    allVisibleSelected: allTasksSelected,
+    toggleSelect: toggleTaskId,
+    toggleSelectAll: handleToggleSelectAll,
+    invertSelection: handleInvertSelection,
+    clearSelection: clearTaskSelection,
+    unselectMany: unselectTaskIds,
+    enterBatchMode,
+    exitBatchMode,
+  } = batch;
 
   const selectedTasks = useMemo(
     () => tasks.filter((t) => selectedTaskIds.has(t.id)),
     [tasks, selectedTaskIds]
   );
-  const allTasksSelected =
-    taskIds.length > 0 && taskIds.every((id) => selectedTaskIds.has(id));
-
-  const exitBatchMode = useCallback(() => {
-    setBatchMode(false);
-    setSelectedTaskIds(new Set());
-  }, []);
-
-  const toggleTaskId = useCallback((id: string) => {
-    setSelectedTaskIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }, []);
-
-  const handleToggleSelectAll = useCallback(() => {
-    setSelectedTaskIds(allTasksSelected ? new Set() : new Set(taskIds));
-  }, [allTasksSelected, taskIds]);
-
-  const handleInvertSelection = useCallback(() => {
-    setSelectedTaskIds((prev) => {
-      const next = new Set<string>();
-      for (const id of taskIds) {
-        if (!prev.has(id)) next.add(id);
-      }
-      return next;
-    });
-  }, [taskIds]);
 
   const handleBatchSetEnabled = async (targetEnabled: boolean) => {
     if (selectedTasks.length === 0) return;
@@ -177,7 +145,7 @@ export const SchedulerSettingsSection: React.FC = () => {
       .map((t) => t.id);
     const verb = targetEnabled ? '启用' : '停用';
     if (toUpdate.length === 0) {
-      setSelectedTaskIds(new Set());
+      clearTaskSelection();
       showToast(`所选 ${selectedTasks.length} 个任务已全部${verb}`, 'info');
       return;
     }
@@ -200,8 +168,7 @@ export const SchedulerSettingsSection: React.FC = () => {
         }
       }
       await loadAll();
-      const okSet = new Set(succeeded);
-      setSelectedTaskIds((prev) => new Set([...prev].filter((id) => !okSet.has(id))));
+      unselectTaskIds(succeeded);
       const alreadyNote = alreadyIds.length > 0 ? `（${alreadyIds.length} 个原本已${verb}）` : '';
       showToast(
         `批量${verb}任务：成功 ${updatedCount} 个${alreadyNote}${failed > 0 ? `，失败 ${failed} 个` : ''}`,
@@ -242,8 +209,7 @@ export const SchedulerSettingsSection: React.FC = () => {
       }
       await loadAll();
       if (clearedIds.length > 0) {
-        const okSet = new Set(clearedIds);
-        setSelectedTaskIds((prev) => new Set([...prev].filter((id) => !okSet.has(id))));
+        unselectTaskIds(clearedIds);
       }
       showToast(
         `批量执行完成：成功 ${successCount}${skippedCount > 0 ? ` · 跳过 ${skippedCount}` : ''}${failedCount > 0 ? ` · 失败 ${failedCount}` : ''}`,
@@ -288,7 +254,7 @@ export const SchedulerSettingsSection: React.FC = () => {
             <button
               type="button"
               disabled={tasks.length === 0 && !batchMode}
-              onClick={() => (batchMode ? exitBatchMode() : setBatchMode(true))}
+              onClick={() => (batchMode ? exitBatchMode() : enterBatchMode())}
               className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors disabled:opacity-45 ${
                 batchMode
                   ? 'bg-brand-500/15 text-brand-700 dark:text-brand-300 border-brand-500/40'
@@ -316,7 +282,7 @@ export const SchedulerSettingsSection: React.FC = () => {
             allSelected={allTasksSelected}
             onToggleSelectAll={handleToggleSelectAll}
             onInvertSelection={handleInvertSelection}
-            onClearSelection={() => setSelectedTaskIds(new Set())}
+            onClearSelection={clearTaskSelection}
             onExit={exitBatchMode}
             busy={batchBusy}
           >

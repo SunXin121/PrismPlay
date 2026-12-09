@@ -28,6 +28,7 @@ import {
 } from '@/components/EpisodeSelectorPanel';
 import { EpisodeTitleCorrectDialog } from '@/components/EpisodeTitleCorrectDialog';
 import { ImageViewer, type ViewerImage } from '@/components/ImageViewer';
+import { Modal } from '@/components/Modal';
 import { SmartRecommendations } from '@/components/SmartRecommendations';
 import { TrailerPickerDialog } from '@/components/TrailerPickerDialog';
 import {
@@ -40,7 +41,7 @@ import {
 } from '@/lib/api';
 import { autoMatchAndLoadDanmaku } from '@/lib/danmakuService';
 import { resolveEpisodePlayTarget } from '@/lib/episodeResolver';
-import { parseEpisodeProgressMap } from '@/lib/episodeUtils';
+import { buildCorrectionKeys, parseEpisodeProgressMap } from '@/lib/episodeUtils';
 import {
   extractYear,
   formatBytes,
@@ -80,19 +81,29 @@ interface PlayPageProps {
   initialSession?: UnifiedPlaySession;
 }
 
-const SHORTCUT_ITEMS: Array<{ keys: string; desc: string }> = [
-  { keys: 'Space / K', desc: '播放 / 暂停' },
-  { keys: '← / →', desc: '快退 / 快进 5 秒' },
-  { keys: 'Shift + ← / →', desc: '快退 / 快进 30 秒' },
-  { keys: '↑ / ↓', desc: '音量 +5% / -5%' },
-  { keys: 'M', desc: '静音切换' },
-  { keys: 'D', desc: '显示 / 隐藏 ASS 弹幕' },
-  { keys: 'F / 双击画面', desc: '进入 / 退出系统全屏' },
-  { keys: 'W', desc: '进入 / 退出网页全屏' },
-  { keys: 'P / [', desc: '播放上一集' },
-  { keys: 'N / ]', desc: '播放下一集' },
-  { keys: 'Esc', desc: '退出全屏或关闭弹窗' },
-];
+function buildShortcutItems(params: {
+  seekStepSeconds: number;
+  quickForwardSeconds: number;
+  longPressSpeed: number;
+}): Array<{ keys: string; desc: string }> {
+  const seek = Math.max(1, Number(params.seekStepSeconds) || 5);
+  const quick = Math.max(seek, Number(params.quickForwardSeconds) || 30);
+  const boost = Math.max(1.25, Number(params.longPressSpeed) || 3);
+  return [
+    { keys: 'Space / K', desc: '播放 / 暂停' },
+    { keys: '← / →', desc: `快退 / 快进 ${seek} 秒` },
+    { keys: 'Shift + ← / →', desc: `快退 / 快进 ${quick} 秒` },
+    { keys: '长按画面', desc: `临时 ${boost}x 倍速快进` },
+    { keys: '↑ / ↓', desc: '音量 +5% / -5%' },
+    { keys: 'M', desc: '静音切换' },
+    { keys: 'D', desc: '显示 / 隐藏 ASS 弹幕' },
+    { keys: 'F / 双击画面', desc: '进入 / 退出系统全屏' },
+    { keys: 'W', desc: '进入 / 退出网页全屏' },
+    { keys: 'P / [', desc: '播放上一集' },
+    { keys: 'N / ]', desc: '播放下一集' },
+    { keys: 'Esc', desc: '退出全屏或关闭弹窗' },
+  ];
+}
 
 export const PlayPage: React.FC<PlayPageProps> = ({
   sessionId,
@@ -396,9 +407,28 @@ export const PlayPage: React.FC<PlayPageProps> = ({
     };
   }, [session?.id, settings.tmdb.apiKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const playCorrectionKey = `play:${sessionId}`;
+  const inferredCorrectionMt = useMemo<'movie' | 'tv'>(() => {
+    const epCount = session ? getActiveEpisodes(session, activeLineId).length : 0;
+    if (epCount > 1) return 'tv';
+    return meta.mediaType === 'tv' ? 'tv' : 'movie';
+  }, [activeLineId, meta.mediaType, session]);
 
-  // Load persisted SQLite metadata & episode-title corrections (T2.7)
+  const correctionKeys = useMemo(
+    () =>
+      buildCorrectionKeys({
+        mediaType: inferredCorrectionMt,
+        tmdbId: meta.tmdbId,
+        title: meta.title || session?.title,
+        sessionId,
+      }),
+    [inferredCorrectionMt, meta.title, meta.tmdbId, session?.title, sessionId]
+  );
+
+  const playCorrectionKey = correctionKeys.primaryKey;
+  const activeSeasonNumber = correction?.seasonNumber ?? 1;
+  const playEpCorrectionKey = `${playCorrectionKey}:S${activeSeasonNumber}`;
+
+  // Reset per-session scraped details when switching play sessions
   useEffect(() => {
     setCorrection(null);
     setEpCorrection(null);
@@ -406,24 +436,45 @@ export const PlayPage: React.FC<PlayPageProps> = ({
     setTmdbVideos([]);
     setViewerImages([]);
     setViewerIndex(null);
+  }, [sessionId]);
+
+  // Load persisted SQLite metadata & episode-title corrections across primary + fallback keys (T2.7)
+  useEffect(() => {
     if (!isTauriRuntime() || !sessionId) return;
     let cancelled = false;
-    api
-      .getMetadataCorrection(playCorrectionKey)
-      .then((c) => {
-        if (!cancelled) setCorrection(c);
-      })
-      .catch(() => {});
-    api
-      .getEpisodeTitleCorrection(playCorrectionKey)
-      .then((ec) => {
-        if (!cancelled) setEpCorrection(ec);
-      })
-      .catch(() => {});
+    const allMetaKeys = [correctionKeys.primaryKey, ...correctionKeys.fallbackKeys];
+    (async () => {
+      let resolvedMeta: MetadataCorrection | null = null;
+      for (const key of allMetaKeys) {
+        const found = await api.getMetadataCorrection(key).catch(() => null);
+        if (cancelled) return;
+        if (found) {
+          resolvedMeta = found;
+          break;
+        }
+      }
+      if (cancelled) return;
+      setCorrection(resolvedMeta);
+
+      const season = resolvedMeta?.seasonNumber ?? 1;
+      const epCandidates = allMetaKeys.flatMap((k) => [`${k}:S${season}`, k]);
+      let resolvedEp: EpisodeTitleCorrection | null = null;
+      for (const key of epCandidates) {
+        const found = await api.getEpisodeTitleCorrection(key).catch(() => null);
+        if (cancelled) return;
+        if (found) {
+          resolvedEp = found;
+          break;
+        }
+      }
+      if (!cancelled) {
+        setEpCorrection(resolvedEp);
+      }
+    })();
     return () => {
       cancelled = true;
     };
-  }, [playCorrectionKey, sessionId]);
+  }, [correctionKeys, sessionId]);
 
   // Load persisted SQLite skip config, episode filter config, and per-episode progress (T3.3 / T3.8)
   useEffect(() => {
@@ -2340,7 +2391,7 @@ export const PlayPage: React.FC<PlayPageProps> = ({
 
       <EpisodeTitleCorrectDialog
         open={epCorrectOpen}
-        correctionKey={playCorrectionKey}
+        correctionKey={playEpCorrectionKey}
         videoTitle={displayTitle}
         episodes={activeEpisodes.map((ep, idx) => ({
           index: ep.episode != null ? ep.episode : idx + 1,
@@ -2377,41 +2428,40 @@ export const PlayPage: React.FC<PlayPageProps> = ({
       )}
 
       {/* Keyboard Shortcuts Modal (MoonTVPlus style) */}
-      {showShortcutDialog && !isImmersive && (
-        <div
-          onClick={() => setShowShortcutDialog(false)}
-          className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-2xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 shadow-2xl overflow-hidden text-gray-900 dark:text-gray-100"
-          >
-            <div className="flex items-center justify-between px-5 py-3.5 border-b border-gray-200 dark:border-gray-800 bg-gradient-to-r from-brand-500/10 to-brand-500/10">
-              <div className="flex items-center gap-2 font-semibold text-sm">
-                <Keyboard className="w-4 h-4 text-brand-500" />
-                <span>播放器快捷键</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowShortcutDialog(false)}
-                className="p-1 rounded-lg text-gray-500 hover:bg-gray-200/70 dark:hover:bg-gray-800"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-4 divide-y divide-gray-100 dark:divide-gray-800 text-xs">
-              {SHORTCUT_ITEMS.map((item) => (
-                <div key={item.keys} className="py-2 flex items-center justify-between gap-3">
-                  <span className="text-gray-600 dark:text-gray-300">{item.desc}</span>
-                  <kbd className="px-2 py-0.5 rounded bg-gray-100 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 font-mono text-[11px] text-gray-800 dark:text-gray-200">
-                    {item.keys}
-                  </kbd>
-                </div>
-              ))}
-            </div>
+      <Modal
+        open={showShortcutDialog && !isImmersive}
+        onClose={() => setShowShortcutDialog(false)}
+        panelClassName="max-w-md overflow-hidden"
+        ariaLabel="播放器快捷键"
+      >
+        <div className="flex items-center justify-between px-5 py-3.5 border-b border-gray-200 dark:border-gray-800 bg-gradient-to-r from-brand-500/10 to-brand-500/10">
+          <div className="flex items-center gap-2 font-semibold text-sm">
+            <Keyboard className="w-4 h-4 text-brand-500" />
+            <span>播放器快捷键</span>
           </div>
+          <button
+            type="button"
+            onClick={() => setShowShortcutDialog(false)}
+            className="p-1 rounded-lg text-gray-500 hover:bg-gray-200/70 dark:hover:bg-gray-800"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
-      )}
+        <div className="p-4 divide-y divide-gray-100 dark:divide-gray-800 text-xs">
+          {buildShortcutItems({
+            seekStepSeconds: settings.mpv.seekStepSeconds,
+            quickForwardSeconds: settings.mpv.quickForwardSeconds,
+            longPressSpeed: settings.mpv.longPressSpeed,
+          }).map((item) => (
+            <div key={item.keys} className="py-2 flex items-center justify-between gap-3">
+              <span className="text-gray-600 dark:text-gray-300">{item.desc}</span>
+              <kbd className="px-2 py-0.5 rounded bg-gray-100 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 font-mono text-[11px] text-gray-800 dark:text-gray-200">
+                {item.keys}
+              </kbd>
+            </div>
+          ))}
+        </div>
+      </Modal>
     </div>
   );
 };

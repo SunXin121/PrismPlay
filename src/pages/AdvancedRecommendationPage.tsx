@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, Loader2, RefreshCw, Settings, Sparkles } from 'lucide-react';
+import { Loader2, RefreshCw, Settings, Sparkles } from 'lucide-react';
+import { BackToTopButton } from '@/components/BackToTopButton';
 import { CapsuleSwitch } from '@/components/CapsuleSwitch';
 import { VideoCard } from '@/components/VideoCard';
 import {
@@ -73,7 +74,6 @@ export const AdvancedRecommendationPage: React.FC<AdvancedRecommendationPageProp
   const [loadingItems, setLoadingItems] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-  const [showBackTop, setShowBackTop] = useState(false);
 
   const skipFirstSourcesRef = useRef(Boolean(restored && restored.sources.length > 0));
   const skipFirstItemsRef = useRef(Boolean(restored && restored.items.length > 0));
@@ -94,7 +94,6 @@ export const AdvancedRecommendationPage: React.FC<AdvancedRecommendationPageProp
   useEffect(() => {
     const onScroll = () => {
       scrollYRef.current = window.scrollY;
-      setShowBackTop(window.scrollY > 300);
     };
     window.addEventListener('scroll', onScroll, { passive: true });
     onScroll();
@@ -391,16 +390,7 @@ export const AdvancedRecommendationPage: React.FC<AdvancedRecommendationPageProp
         </>
       )}
 
-      {showBackTop && (
-        <button
-          type="button"
-          onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
-          title="返回顶部"
-          className="fixed bottom-20 md:bottom-8 right-5 z-40 w-10 h-10 rounded-full bg-white/90 dark:bg-gray-800/95 border border-gray-200 dark:border-gray-700 shadow-lg flex items-center justify-center text-gray-700 dark:text-gray-200 hover:text-brand-500 hover:scale-105 transition-all"
-        >
-          <ArrowUp className="w-4 h-4" />
-        </button>
-      )}
+      <BackToTopButton threshold={300} />
     </div>
   );
 };

@@ -234,27 +234,36 @@ export const DuanjuPlayPage: React.FC<DuanjuPlayPageProps> = ({
     }
   }, [episodeIndex, episodes.length, mpvState.eofReached, mpvState.sessionId, playEpisode, session]);
 
-  // Keyboard ArrowUp / ArrowDown seamless episode switching
+  // Keyboard PageUp / PageDown (plus ArrowUp / ArrowDown fallback while session loads) & Escape back navigation
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (drawerOpen) return;
-      if (e.key === 'ArrowDown' || e.key === 'PageDown') {
+      if (drawerOpen || e.defaultPrevented) return;
+      if (e.key === 'PageDown' || (loadingSession && e.key === 'ArrowDown')) {
         if (episodeIndex + 1 < episodes.length) {
           e.preventDefault();
           void playEpisode(episodeIndex + 1);
         }
-      } else if (e.key === 'ArrowUp' || e.key === 'PageUp') {
+      } else if (e.key === 'PageUp' || (loadingSession && e.key === 'ArrowUp')) {
         if (episodeIndex > 0) {
           e.preventDefault();
           void playEpisode(episodeIndex - 1);
         }
-      } else if (e.key === 'Escape' && !isFullscreen) {
+      } else if (e.key === 'Escape' && !isFullscreen && !isWebFullscreen) {
         goBack();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [drawerOpen, episodeIndex, episodes.length, goBack, isFullscreen, playEpisode]);
+  }, [
+    drawerOpen,
+    episodeIndex,
+    episodes.length,
+    goBack,
+    isFullscreen,
+    isWebFullscreen,
+    loadingSession,
+    playEpisode,
+  ]);
 
   const handleWheel = (e: React.WheelEvent) => {
     if (drawerOpen || Math.abs(e.deltaY) < 40) return;
@@ -403,6 +412,7 @@ export const DuanjuPlayPage: React.FC<DuanjuPlayPageProps> = ({
             onToggleDanmaku={() => {}}
             onLoadShareSubtitle={() => {}}
             streamUrl={streamUrl}
+            verticalArrowMode="episode"
           />
         </div>
       )}

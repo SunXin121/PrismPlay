@@ -13,6 +13,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { Modal } from '@/components/Modal';
 import { Select } from '@/components/Select';
 import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
 import { detectNetdiskLinkLocal, extractQuarkLinkParts } from '@/lib/format';
@@ -49,8 +50,6 @@ export const QuickPlayModal: React.FC = () => {
   const detectedKind = useMemo(() => detectInputPlayKind(rawInput), [rawInput]);
   const isNetdisk =
     detectedKind === 'quark' || detectedKind === 'netdisk' || detectedKind === 'unknown';
-
-  if (!quickPlayOpen) return null;
 
   const resetForm = () => {
     setRawInput('');
@@ -196,16 +195,15 @@ export const QuickPlayModal: React.FC = () => {
     'w-full px-3.5 py-2 rounded-xl text-sm bg-gray-50 dark:bg-gray-800/80 border border-gray-200 dark:border-gray-700 focus:outline-none focus:ring-2 focus:ring-brand-500 text-gray-900 dark:text-gray-100';
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-fade-in"
-      onClick={() => setQuickPlayOpen(false)}
+    <Modal
+      open={quickPlayOpen}
+      onClose={() => setQuickPlayOpen(false)}
+      disableDismiss={loading || transferring}
+      panelClassName="max-w-lg max-h-[90vh] overflow-y-auto p-6"
+      ariaLabel="链接播放"
     >
-      <div
-        className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 shadow-2xl p-6 animate-slide-up"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center gap-2.5">
+      <div className="flex items-center justify-between mb-4">
+        <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-brand-500/15 text-brand-600 dark:text-brand-400 flex items-center justify-center">
               {isNetdisk ? <Link2 className="w-5 h-5" /> : <Globe className="w-5 h-5" />}
             </div>
@@ -476,7 +474,6 @@ export const QuickPlayModal: React.FC = () => {
             </button>
           </div>
         </form>
-      </div>
-    </div>
+    </Modal>
   );
 };

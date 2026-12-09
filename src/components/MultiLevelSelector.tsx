@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown, RotateCcw } from 'lucide-react';
+import { Z_LAYERS } from '@/lib/zIndex';
 
 export type MultiLevelContentType = 'movie' | 'tv' | 'show' | 'anime-tv' | 'anime-movie';
 
@@ -383,7 +384,7 @@ export const MultiLevelSelector: React.FC<MultiLevelSelectorProps> = ({
         createPortal(
           <div
             ref={panelRef}
-            className="fixed z-[9980] rounded-2xl bg-white/95 dark:bg-gray-900/95 border border-gray-200 dark:border-gray-700 shadow-2xl backdrop-blur-xl p-3 max-h-72 overflow-y-auto"
+            className={`fixed ${Z_LAYERS.CONTEXT_MENU} rounded-2xl bg-white/95 dark:bg-gray-900/95 border border-gray-200 dark:border-gray-700 shadow-2xl backdrop-blur-xl p-3 max-h-72 overflow-y-auto`}
             style={{ left: panelPos.left, top: panelPos.top, width: panelPos.width }}
           >
             <div className="text-[11px] font-semibold text-gray-400 mb-2 px-1">
