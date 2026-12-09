@@ -1482,6 +1482,28 @@ impl EmbeddedMpvHost {
         Ok(())
     }
 
+    fn destroy_mpv_handle_sync(
+        lib: Option<Arc<LibMpv>>,
+        handle_addr: usize,
+        drain: Option<std::thread::JoinHandle<()>>,
+        ipc_path: String,
+    ) {
+        if let Some(lib) = lib {
+            let h = handle_addr as *mut MpvHandle;
+            unsafe {
+                (lib.mpv_wakeup)(h);
+            }
+            if let Some(t) = drain {
+                let _ = t.join();
+            }
+            unsafe {
+                (lib.mpv_terminate_destroy)(h);
+            }
+        }
+        let _ = std::fs::remove_file(&ipc_path);
+        crate::trim_process_memory();
+    }
+
     pub async fn stop(&self) {
         let taken = self.active.lock().take();
         let Some(mut inst) = taken else {
@@ -1489,7 +1511,23 @@ impl EmbeddedMpvHost {
         };
         inst.shutdown.store(true, Ordering::Release);
 
-        // 1. Always free mpv_render_context on the GTK GL thread BEFORE mpv_terminate_destroy
+        let handle_addr = inst.handle_addr;
+        let drain = inst.drain_thread.take();
+        let ipc_path = inst.ipc_path.clone();
+        let lib = self.lib.clone();
+
+        // 0 = pending GTK detach, 1 = detached on GTK, 2 = caller timed out (defer handle destroy to GTK callback)
+        const STATE_PENDING: u8 = 0;
+        const STATE_DETACHED: u8 = 1;
+        const STATE_DEFERRED: u8 = 2;
+
+        let state = Arc::new(std::sync::atomic::AtomicU8::new(STATE_PENDING));
+        let state_idle = state.clone();
+        let lib_idle = lib.clone();
+        let ipc_idle = ipc_path.clone();
+        let drain_cell = Arc::new(parking_lot::Mutex::new(drain));
+        let drain_idle = drain_cell.clone();
+
         let (tx, rx) = oneshot::channel::<()>();
         glib::idle_add_once(move || {
             GTK_UI.with(|cell| {
@@ -1499,32 +1537,45 @@ impl EmbeddedMpvHost {
                     }
                 }
             });
-            let _ = tx.send(());
+            if state_idle
+                .compare_exchange(
+                    STATE_PENDING,
+                    STATE_DETACHED,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_ok()
+            {
+                let _ = tx.send(());
+            } else {
+                // Caller timed out waiting for GTK main loop; destroy MpvHandle now that render context is freed.
+                let deferred_drain = drain_idle.lock().take();
+                std::thread::spawn(move || {
+                    Self::destroy_mpv_handle_sync(lib_idle, handle_addr, deferred_drain, ipc_idle);
+                });
+            }
         });
-        let _ = tokio::time::timeout(Duration::from_secs(2), rx).await;
 
-        // 2. Wake drain thread & destroy mpv handle off the async executor
-        if let Some(lib) = self.lib.clone() {
-            let handle_addr = inst.handle_addr;
-            let drain = inst.drain_thread.take();
-            let ipc_path = inst.ipc_path.clone();
+        let wait_ok = tokio::time::timeout(Duration::from_secs(2), rx).await.is_ok();
+        if wait_ok
+            || state
+                .compare_exchange(
+                    STATE_PENDING,
+                    STATE_DEFERRED,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_err()
+        {
+            let taken_drain = drain_cell.lock().take();
             let _ = tokio::task::spawn_blocking(move || {
-                let h = handle_addr as *mut MpvHandle;
-                unsafe {
-                    (lib.mpv_wakeup)(h);
-                }
-                if let Some(t) = drain {
-                    let _ = t.join();
-                }
-                unsafe {
-                    (lib.mpv_terminate_destroy)(h);
-                }
-                let _ = std::fs::remove_file(&ipc_path);
-                crate::trim_process_memory();
+                Self::destroy_mpv_handle_sync(lib, handle_addr, taken_drain, ipc_path);
             })
             .await;
+            info!("[embedded-mpv] stopped libmpv instance & released buffers");
+        } else {
+            warn!("[embedded-mpv] GTK main thread busy during stop; deferred MpvHandle destruction until render context detaches");
         }
-        info!("[embedded-mpv] stopped libmpv instance & released buffers");
     }
 
     pub fn stop_blocking(&self) {
@@ -1534,6 +1585,11 @@ impl EmbeddedMpvHost {
         };
         inst.shutdown.store(true, Ordering::Release);
 
+        let handle_addr = inst.handle_addr;
+        let drain = inst.drain_thread.take();
+        let ipc_path = inst.ipc_path.clone();
+        let lib = self.lib.clone();
+
         if glib::MainContext::default().is_owner() {
             GTK_UI.with(|cell| {
                 if let Ok(mut borrow) = cell.try_borrow_mut() {
@@ -1542,34 +1598,61 @@ impl EmbeddedMpvHost {
                     }
                 }
             });
-        } else {
-            let (tx, rx) = std::sync::mpsc::channel::<()>();
-            glib::idle_add_once(move || {
-                GTK_UI.with(|cell| {
-                    if let Ok(mut borrow) = cell.try_borrow_mut() {
-                        if let Some(ui) = borrow.as_mut() {
-                            ui.detach_render_context(true);
-                        }
-                    }
-                });
-                let _ = tx.send(());
-            });
-            let _ = rx.recv_timeout(Duration::from_millis(800));
+            Self::destroy_mpv_handle_sync(lib, handle_addr, drain, ipc_path);
+            return;
         }
 
-        if let Some(ref lib) = self.lib {
-            let h = inst.handle_addr as *mut MpvHandle;
-            unsafe {
-                (lib.mpv_wakeup)(h);
+        const STATE_PENDING: u8 = 0;
+        const STATE_DETACHED: u8 = 1;
+        const STATE_DEFERRED: u8 = 2;
+
+        let state = Arc::new(std::sync::atomic::AtomicU8::new(STATE_PENDING));
+        let state_idle = state.clone();
+        let lib_idle = lib.clone();
+        let ipc_idle = ipc_path.clone();
+        let drain_cell = Arc::new(parking_lot::Mutex::new(drain));
+        let drain_idle = drain_cell.clone();
+
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        glib::idle_add_once(move || {
+            GTK_UI.with(|cell| {
+                if let Ok(mut borrow) = cell.try_borrow_mut() {
+                    if let Some(ui) = borrow.as_mut() {
+                        ui.detach_render_context(true);
+                    }
+                }
+            });
+            if state_idle
+                .compare_exchange(
+                    STATE_PENDING,
+                    STATE_DETACHED,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_ok()
+            {
+                let _ = tx.send(());
+            } else {
+                let deferred_drain = drain_idle.lock().take();
+                std::thread::spawn(move || {
+                    Self::destroy_mpv_handle_sync(lib_idle, handle_addr, deferred_drain, ipc_idle);
+                });
             }
-            if let Some(t) = inst.drain_thread.take() {
-                let _ = t.join();
-            }
-            unsafe {
-                (lib.mpv_terminate_destroy)(h);
-            }
+        });
+
+        let wait_ok = rx.recv_timeout(Duration::from_millis(800)).is_ok();
+        if wait_ok
+            || state
+                .compare_exchange(
+                    STATE_PENDING,
+                    STATE_DEFERRED,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_err()
+        {
+            let taken_drain = drain_cell.lock().take();
+            Self::destroy_mpv_handle_sync(lib, handle_addr, taken_drain, ipc_path);
         }
-        let _ = std::fs::remove_file(&inst.ipc_path);
-        crate::trim_process_memory();
     }
 }

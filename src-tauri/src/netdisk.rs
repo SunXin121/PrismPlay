@@ -102,40 +102,61 @@ pub fn detect_netdisk_share(raw_text: &str, fallback_passcode: &str) -> Option<D
         return None;
     }
     static RE_PASS: OnceLock<Regex> = OnceLock::new();
+    static RE_RULES: OnceLock<Vec<(&'static str, Regex)>> = OnceLock::new();
     let re_pass = RE_PASS.get_or_init(|| {
         Regex::new(r"(?i)(?:提取码|访问码|密码|pwd|password)\s*[:：=]?\s*([a-zA-Z0-9]{4,8})").unwrap()
     });
+    let compiled_rules = RE_RULES.get_or_init(|| {
+        [
+            (
+                "quark",
+                r"https?://(?:pan\.quark\.cn|pan\.qoark\.cn)/s/[a-zA-Z0-9_-]+(?:\?[^\s#]*)?",
+            ),
+            ("uc", r"https?://drive\.uc\.cn/s/[a-zA-Z0-9_-]+(?:\?[^\s#]*)?"),
+            (
+                "baidu",
+                r"https?://pan\.baidu\.com/(?:s/|wap/init\?surl=)[a-zA-Z0-9_-]+(?:\?[^\s#]*)?",
+            ),
+            (
+                "tianyi",
+                r"https?://(?:h5\.)?cloud\.189\.cn/(?:web/share\?code=|t/|share\.html#/t/)[a-zA-Z0-9]+(?:[?&][^\s#]*)?",
+            ),
+            (
+                "pan123",
+                r"https?://(?:www\.)?123(?:684|865|912|pan)\.(?:com|cn)/s/[a-zA-Z0-9_-]+(?:\?[^\s#]*)?",
+            ),
+            (
+                "cmcc",
+                r"https?://(?:yun|caiyun)\.139\.com/(?:shareweb/#/w/i/|sharewap/#/m/i\?|[mw]/i(?:/|\?))[a-zA-Z0-9_-]+(?:[&?][^\s#]*)?",
+            ),
+            (
+                "pan115",
+                r"https?://(?:115|anxia|115cdn)\.com/s/[a-zA-Z0-9]+(?:\?[^\s#]*)?",
+            ),
+        ]
+        .into_iter()
+        .map(|(provider, pat)| (provider, Regex::new(pat).expect("valid netdisk regex")))
+        .collect()
+    });
 
-    let rules: &[(&str, &str)] = &[
-        ("quark", r"https?://pan\.quark\.cn/s/[a-zA-Z0-9]+(?:\?[^\s#]*)?"),
-        ("uc", r"https?://drive\.uc\.cn/s/[a-zA-Z0-9]+(?:\?[^\s#]*)?"),
-        ("baidu", r"https?://pan\.baidu\.com/(?:s/|wap/init\?surl=)[a-zA-Z0-9_-]+(?:\?[^\s#]*)?"),
-        ("tianyi", r"https?://(?:h5\.)?cloud\.189\.cn/(?:web/share\?code=|t/|share\.html#/t/)[a-zA-Z0-9]+(?:[?&][^\s#]*)?"),
-        ("pan123", r"https?://(?:www\.)?123(?:684|865|912|pan)\.(?:com|cn)/s/[a-zA-Z0-9_-]+(?:\?[^\s#]*)?"),
-        ("cmcc", r"https?://(?:yun|caiyun)\.139\.com/(?:shareweb/#/w/i/|sharewap/#/m/i\?|[mw]/i(?:/|\?))[a-zA-Z0-9_-]+(?:[&?][^\s#]*)?"),
-        ("pan115", r"https?://(?:115|anxia|115cdn)\.com/s/[a-zA-Z0-9]+(?:\?[^\s#]*)?"),
-    ];
-
-    for (provider, pat) in rules {
-        if let Ok(re) = Regex::new(pat) {
-            if let Some(m) = re.find(text) {
-                let url = m
-                    .as_str()
-                    .trim_end_matches(|c: char| ".,，。;；!！)）]】".contains(c))
-                    .to_string();
-                let mut passcode = fallback_passcode.trim().to_string();
-                if passcode.is_empty() {
-                    if let Some(cap) = re_pass.captures(&url).or_else(|| re_pass.captures(text)) {
-                        passcode = cap[1].trim().to_string();
-                    }
+    for (provider, re) in compiled_rules {
+        if let Some(m) = re.find(text) {
+            let url = m
+                .as_str()
+                .trim_end_matches(|c: char| ".,，。;；!！)）]】".contains(c))
+                .to_string();
+            let mut passcode = fallback_passcode.trim().to_string();
+            if passcode.is_empty() {
+                if let Some(cap) = re_pass.captures(&url).or_else(|| re_pass.captures(text)) {
+                    passcode = cap[1].trim().to_string();
                 }
-                return Some(DetectedNetdiskLink {
-                    provider: (*provider).to_string(),
-                    display_name: provider_display_name(provider).to_string(),
-                    url,
-                    passcode,
-                });
             }
+            return Some(DetectedNetdiskLink {
+                provider: (*provider).to_string(),
+                display_name: provider_display_name(provider).to_string(),
+                url,
+                passcode,
+            });
         }
     }
     None
@@ -731,7 +752,13 @@ impl NetDiskManager {
                 }
             }
         }
-        self.uc_ut_cache.lock().insert(cookie.to_string(), ut.clone());
+        if !ut.is_empty() {
+            let mut guard = self.uc_ut_cache.lock();
+            if guard.len() >= 16 {
+                guard.clear();
+            }
+            guard.insert(cookie.to_string(), ut.clone());
+        }
         ut
     }
 
@@ -2633,14 +2660,18 @@ fn uc_ensure_ok(data: &Value, fallback: &str) -> AppResult<()> {
 }
 
 fn parse_uc_share_id(url: &str) -> AppResult<String> {
-    let re = Regex::new(r"drive\.uc\.cn/s/([a-zA-Z0-9]+)").unwrap();
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"drive\.uc\.cn/s/([a-zA-Z0-9_-]+)").unwrap());
     re.captures(url)
         .map(|c| c[1].to_string())
         .ok_or_else(|| AppError::msg("无法解析 UC 网盘分享链接"))
 }
 
 fn parse_baidu_share_url(url: &str, passcode: &str) -> AppResult<(String, String)> {
-    let re = Regex::new(r"pan\.baidu\.com/(?:s/|wap/init\?surl=)([a-zA-Z0-9_-]+)").unwrap();
+    static RE_URL: OnceLock<Regex> = OnceLock::new();
+    static RE_PWD: OnceLock<Regex> = OnceLock::new();
+    let re = RE_URL
+        .get_or_init(|| Regex::new(r"pan\.baidu\.com/(?:s/|wap/init\?surl=)([a-zA-Z0-9_-]+)").unwrap());
     let caps = re
         .captures(url)
         .ok_or_else(|| AppError::msg("无法解析百度网盘分享链接"))?;
@@ -2648,8 +2679,8 @@ fn parse_baidu_share_url(url: &str, passcode: &str) -> AppResult<(String, String
     let pwd = if !passcode.trim().is_empty() {
         passcode.trim().to_string()
     } else {
-        Regex::new(r"(?i)(?:pwd|提取码|密码)=([a-zA-Z0-9]{4})")
-            .unwrap()
+        RE_PWD
+            .get_or_init(|| Regex::new(r"(?i)(?:pwd|提取码|密码)=([a-zA-Z0-9]{4})").unwrap())
             .captures(url)
             .map(|c| c[1].to_string())
             .unwrap_or_default()
@@ -2658,7 +2689,12 @@ fn parse_baidu_share_url(url: &str, passcode: &str) -> AppResult<(String, String
 }
 
 fn parse_tianyi_share_url(url: &str, passcode: &str) -> AppResult<(String, String)> {
-    let re = Regex::new(r"(?i)(?:h5\.)?cloud\.189\.cn/(?:web/share\?code=|t/|share\.html#/t/)([a-zA-Z0-9]+)").unwrap();
+    static RE_URL: OnceLock<Regex> = OnceLock::new();
+    static RE_PWD: OnceLock<Regex> = OnceLock::new();
+    let re = RE_URL.get_or_init(|| {
+        Regex::new(r"(?i)(?:h5\.)?cloud\.189\.cn/(?:web/share\?code=|t/|share\.html#/t/)([a-zA-Z0-9]+)")
+            .unwrap()
+    });
     let code = re
         .captures(url)
         .map(|c| c[1].to_string())
@@ -2666,8 +2702,8 @@ fn parse_tianyi_share_url(url: &str, passcode: &str) -> AppResult<(String, Strin
     let access = if !passcode.trim().is_empty() {
         passcode.trim().to_string()
     } else {
-        Regex::new(r"(?i)(?:[?&]pwd=|访问码[：:]\s*)([a-zA-Z0-9]{4,8})")
-            .unwrap()
+        RE_PWD
+            .get_or_init(|| Regex::new(r"(?i)(?:[?&]pwd=|访问码[：:]\s*)([a-zA-Z0-9]{4,8})").unwrap())
             .captures(url)
             .map(|c| c[1].to_string())
             .unwrap_or_default()
@@ -2676,7 +2712,10 @@ fn parse_tianyi_share_url(url: &str, passcode: &str) -> AppResult<(String, Strin
 }
 
 fn parse_pan123_share_url(url: &str, passcode: &str) -> AppResult<(String, String)> {
-    let re = Regex::new(r"(?i)123(?:684|865|912|pan)\.(?:com|cn)/s/([a-zA-Z0-9_-]+)").unwrap();
+    static RE_URL: OnceLock<Regex> = OnceLock::new();
+    static RE_PWD: OnceLock<Regex> = OnceLock::new();
+    let re = RE_URL
+        .get_or_init(|| Regex::new(r"(?i)123(?:684|865|912|pan)\.(?:com|cn)/s/([a-zA-Z0-9_-]+)").unwrap());
     let key = re
         .captures(url)
         .map(|c| c[1].to_string())
@@ -2684,8 +2723,10 @@ fn parse_pan123_share_url(url: &str, passcode: &str) -> AppResult<(String, Strin
     let pwd = if !passcode.trim().is_empty() {
         passcode.trim().to_string()
     } else {
-        Regex::new(r"(?i)(?:[?&](?:pwd|password)=|提取码[：:]\s*)([a-zA-Z0-9]{4})")
-            .unwrap()
+        RE_PWD
+            .get_or_init(|| {
+                Regex::new(r"(?i)(?:[?&](?:pwd|password)=|提取码[：:]\s*)([a-zA-Z0-9]{4})").unwrap()
+            })
             .captures(url)
             .map(|c| c[1].to_string())
             .unwrap_or_default()
@@ -2995,8 +3036,18 @@ mod tests {
 
     #[test]
     fn encodes_pan115_rsa_payload_non_empty() {
-        let b64 = pan115_encrypt(r#"{"share_code":"abc","receive_code":"1234","file_id":"999"}"#);
+        let plain = r#"{"share_code":"abc","receive_code":"1234","file_id":"999"}"#;
+        let b64 = pan115_encrypt(plain);
         assert!(!b64.is_empty());
-        assert_eq!(base64::engine::general_purpose::STANDARD.decode(&b64).unwrap().len(), 128);
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(&b64)
+                .unwrap()
+                .len(),
+            128
+        );
+        // Asymmetric RSA public exponent (e=65537): deterministic block & rejects invalid short ciphertexts
+        assert_eq!(pan115_encrypt(plain), b64);
+        assert!(pan115_decrypt("invalid-base64!").is_err());
     }
 }

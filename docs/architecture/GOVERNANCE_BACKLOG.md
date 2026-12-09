@@ -24,13 +24,13 @@ Baseline: `5ca135c` (`main`, v1.1.0) — Frontend `pnpm build` OK, Rust `93/93` 
 - [x] Unify `filename.rs` & `subtitle.rs` extension registry (13 auto-detected subtitle formats + video formats + 4-digit `[1122]` anime episode support + UC share subtitle matching) and create shared `m3u8.rs` helper eliminating 20,000-regex hot-loop in `iptv.rs` and `downloader.rs`
 
 ### Batch 2: Rust Concurrency Safety, Resource Lifecycles & Bug Fixes (`B3`)
-- [ ] Fix `tvbox.rs` cancellation singleflight deadlock with RAII `InflightPlayGuard` + regression test
-- [ ] Fix `downloader.rs` 90-second direct-download wall-clock timeout bug (`timeout` -> `read_timeout`) and add `kill_on_drop(true)` + cancellation token handling on `ffmpeg` remux subprocess
-- [ ] Fix `embedded_mpv/linux.rs` teardown UAF race when GTK main thread times out before detaching `MpvRenderContext`
-- [ ] Bound/prune `QuarkService` `save_locks` / `refresh_locks` and `NetDiskManager` `uc_ut_cache`
-- [ ] Unify netdisk share-link detection regexes across `quark.rs`, `netdisk.rs`, and `pancheck.rs` into one canonical registry
-- [ ] Unify `danmaku.rs` filtering / Trad->Simp / downsampling pipeline and stop writing unused `danmaku_*.ass` files during embedded Canvas playback
-- [ ] Make application exit teardown in `lib.rs` idempotent (`AtomicBool` guard so `WindowEvent::Destroyed` + `RunEvent::Exit` run once) and log auto-scheduled task failures at `warn!` instead of `debug!`
+- [x] Fix `tvbox.rs` cancellation singleflight deadlock with RAII `InflightPlayGuard` + regression test
+- [x] Fix `downloader.rs` 90-second direct-download wall-clock timeout bug (`timeout` -> `read_timeout`), enforce SSRF privilege monotonicity on M3U8 playlists/keys/segments, and add `kill_on_drop(true)` + cancellation token handling on `ffmpeg` remux subprocess
+- [x] Fix `embedded_mpv/linux.rs` teardown UAF race when GTK main thread times out before detaching `MpvRenderContext`
+- [x] Bound/prune `QuarkService` `save_locks` / `refresh_locks` and `NetDiskManager` `uc_ut_cache`
+- [x] Unify netdisk share-link detection regexes across `quark.rs`, `netdisk.rs`, and `pancheck.rs` with `OnceLock` caching
+- [x] Unify `danmaku.rs` filtering / Trad->Simp / downsampling pipeline and stop writing unused `danmaku_*.ass` files during embedded Canvas playback
+- [x] Make application exit teardown in `lib.rs` idempotent (`AtomicBool` guard so `WindowEvent::Destroyed` + `RunEvent::Exit` run once) and log auto-scheduled task failures at `warn!` instead of `debug!`
 
 ### Batch 3: Rust Persistence Integrity, SSoT Convergence, Modularization & IPC Cleanup (`B2` & `B4`)
 - [ ] Non-destructive `Database::load_settings` (JSON field merge over `AppSettings::default()` with `warn!` logging instead of destructive `.unwrap_or_default()`) + fix `BUILTIN_DANMAKU_API_BASE` default clarity

@@ -3,7 +3,6 @@ use crate::models::{PancheckLinkInput, PancheckLinkResult, PancheckTaskStatus};
 use crate::netdisk::cmcc_aes_encrypt;
 use chrono::Utc;
 use futures_util::stream::{self, StreamExt};
-use md5::{Digest as Md5Digest, Md5};
 use parking_lot::Mutex;
 use regex::Regex;
 use reqwest::header::{COOKIE, ORIGIN, REFERER, USER_AGENT};
@@ -240,8 +239,11 @@ impl PancheckService {
     }
 
     async fn check_quark(&self, url: &str, pwd: &str) -> (bool, String, bool) {
-        let Some(id) = Regex::new(r"pan\.quark\.cn/s/([a-zA-Z0-9]+)")
-            .unwrap()
+        static RE_QUARK: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        let Some(id) = RE_QUARK
+            .get_or_init(|| {
+                Regex::new(r"(?:pan\.quark\.cn|pan\.qoark\.cn)/s/([a-zA-Z0-9_-]+)").unwrap()
+            })
             .captures(url)
             .map(|c| c[1].to_string())
         else {
@@ -273,8 +275,9 @@ impl PancheckService {
     }
 
     async fn check_uc(&self, url: &str) -> (bool, String, bool) {
-        let Some(id) = Regex::new(r"drive\.uc\.cn/s/([a-zA-Z0-9]+)")
-            .unwrap()
+        static RE_UC: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        let Some(id) = RE_UC
+            .get_or_init(|| Regex::new(r"drive\.uc\.cn/s/([a-zA-Z0-9_-]+)").unwrap())
             .captures(url)
             .map(|c| c[1].to_string())
         else {
@@ -306,8 +309,11 @@ impl PancheckService {
     }
 
     async fn check_baidu(&self, url: &str, pwd: &str) -> (bool, String, bool) {
-        let Some(surl) = Regex::new(r"pan\.baidu\.com/(?:s/|wap/init\?surl=)([a-zA-Z0-9_-]+)")
-            .unwrap()
+        static RE_BAIDU: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        let Some(surl) = RE_BAIDU
+            .get_or_init(|| {
+                Regex::new(r"pan\.baidu\.com/(?:s/|wap/init\?surl=)([a-zA-Z0-9_-]+)").unwrap()
+            })
             .captures(url)
             .map(|c| c[1].to_string())
         else {
@@ -397,8 +403,12 @@ impl PancheckService {
     }
 
     async fn check_tianyi(&self, url: &str, pwd: &str) -> (bool, String, bool) {
-        let Some(code) = Regex::new(r"(?i)cloud\.189\.cn/(?:web/share\?code=|t/|share\.html#/t/)([a-zA-Z0-9]+)")
-            .unwrap()
+        static RE_TIANYI: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        let Some(code) = RE_TIANYI
+            .get_or_init(|| {
+                Regex::new(r"(?i)cloud\.189\.cn/(?:web/share\?code=|t/|share\.html#/t/)([a-zA-Z0-9]+)")
+                    .unwrap()
+            })
             .captures(url)
             .map(|c| c[1].to_string())
         else {
@@ -443,8 +453,12 @@ impl PancheckService {
     }
 
     async fn check_cmcc(&self, url: &str, pwd: &str) -> (bool, String, bool) {
-        let Some(link_id) = Regex::new(r"(?:yun|caiyun)\.139\.com/(?:shareweb/#/w/i/|sharewap/#/m/i\?|[mw]/i(?:/|\?))([^&/\s#]+)")
-            .unwrap()
+        static RE_CMCC: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        let Some(link_id) = RE_CMCC
+            .get_or_init(|| {
+                Regex::new(r"(?:yun|caiyun)\.139\.com/(?:shareweb/#/w/i/|sharewap/#/m/i\?|[mw]/i(?:/|\?))([^&/\s#]+)")
+                    .unwrap()
+            })
             .captures(url)
             .map(|c| c[1].to_string())
         else {
@@ -490,8 +504,12 @@ impl PancheckService {
     }
 
     async fn check_pan115(&self, url: &str, pwd: &str) -> (bool, String, bool) {
-        let Some(caps) = Regex::new(r"(?i)(?:115|anxia|115cdn)\.com/s/([a-zA-Z0-9]+)(?:\?password=([^&#\s]+))?")
-            .unwrap()
+        static RE_115: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        let Some(caps) = RE_115
+            .get_or_init(|| {
+                Regex::new(r"(?i)(?:115|anxia|115cdn)\.com/s/([a-zA-Z0-9]+)(?:\?password=([^&#\s]+))?")
+                    .unwrap()
+            })
             .captures(url)
         else {
             return (false, "无效 115 链接".into(), false);
@@ -530,8 +548,11 @@ impl PancheckService {
     }
 
     async fn check_pan123(&self, url: &str, pwd: &str) -> (bool, String, bool) {
-        let Some(key) = Regex::new(r"(?i)123(?:684|865|912|pan)\.(?:com|cn)/s/([a-zA-Z0-9_-]+)")
-            .unwrap()
+        static RE_123: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        let Some(key) = RE_123
+            .get_or_init(|| {
+                Regex::new(r"(?i)123(?:684|865|912|pan)\.(?:com|cn)/s/([a-zA-Z0-9_-]+)").unwrap()
+            })
             .captures(url)
             .map(|c| c[1].to_string())
         else {
@@ -571,19 +592,18 @@ impl PancheckService {
     }
 
     async fn check_xunlei(&self, url: &str, pwd: &str) -> (bool, String, bool) {
-        let Some(share_id) = Regex::new(r"pan\.xunlei\.com/s/([a-zA-Z0-9_-]+)")
-            .unwrap()
+        static RE_XL: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        let Some(share_id) = RE_XL
+            .get_or_init(|| Regex::new(r"pan\.xunlei\.com/s/([a-zA-Z0-9_-]+)").unwrap())
             .captures(url)
             .map(|c| c[1].to_string())
         else {
             return (false, "无效迅雷分享链接".into(), false);
         };
-        let ts = Utc::now().timestamp_millis().to_string();
+        let ts = crate::media_util::now_unix_millis().to_string();
         let mut s = format!("{XUNLEI_CLIENT_ID}{XUNLEI_CLIENT_VER}{XUNLEI_PKG}{XUNLEI_DEVICE_ID}{ts}");
         for algo in XUNLEI_ALGOS {
-            let mut h = Md5::new();
-            h.update(format!("{s}{algo}").as_bytes());
-            s = hex::encode(h.finalize());
+            s = crate::media_util::md5_hex(format!("{s}{algo}").as_bytes());
         }
         let captcha_sign = format!("1.{s}");
         let captcha_tok = match self
@@ -673,7 +693,7 @@ impl PancheckService {
 
 pub fn detect_checker_type(url: &str, hint: Option<&str>) -> String {
     let lower = url.to_ascii_lowercase();
-    if lower.contains("pan.quark.cn") {
+    if lower.contains("pan.quark.cn") || lower.contains("pan.qoark.cn") {
         return "quark".into();
     }
     if lower.contains("drive.uc.cn") {

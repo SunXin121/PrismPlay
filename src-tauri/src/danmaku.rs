@@ -253,12 +253,12 @@ impl DanmakuService {
         };
 
         let rules = self.db.list_danmaku_filters()?;
-        let (ass_text, total, filtered, rendered) = compile_danmaku_to_ass(&comments, cfg, &rules);
+        let (total, filtered, rendered) = summarize_comments_for_canvas(&comments, cfg, &rules);
         let heatmap = compute_heatmap_buckets(&comments, cfg.time_shift_sec, None, 120);
 
-        tokio::fs::create_dir_all(&self.ass_dir).await?;
-        let ass_path = self.ass_dir.join(format!("danmaku_{episode_id}.ass"));
-        tokio::fs::write(&ass_path, ass_text.as_bytes()).await?;
+        // Embedded libmpv renders danmaku via the high-refresh WebView Canvas overlay
+        // (`danmaku_get_comments`), so avoid writing unused `.ass` files to disk on every play.
+        let _ = &self.ass_dir;
 
         if rendered == 0 {
             warn!(
@@ -266,8 +266,7 @@ impl DanmakuService {
             );
         } else {
             info!(
-                "[danmaku] compiled ep={episode_id} ({anime_title} - {episode_title}): total={total}, filtered={filtered}, rendered={rendered}, from_cache={from_cache}, path={:?}",
-                ass_path
+                "[danmaku] loaded ep={episode_id} ({anime_title} - {episode_title}): total={total}, filtered={filtered}, rendered={rendered}, from_cache={from_cache}"
             );
         }
 
@@ -279,7 +278,7 @@ impl DanmakuService {
             total_count: total,
             filtered_count: filtered,
             rendered_count: rendered,
-            ass_path: ass_path.to_string_lossy().to_string(),
+            ass_path: String::new(),
             from_cache,
             heatmap: Some(heatmap),
         })
@@ -371,12 +370,8 @@ impl DanmakuService {
         let _ = self.db.put_danmaku_cache(ep_id, &comments, CACHE_TTL_SECS);
 
         let rules = self.db.list_danmaku_filters()?;
-        let (ass_text, total, filtered, rendered) = compile_danmaku_to_ass(&comments, cfg, &rules);
+        let (total, filtered, rendered) = summarize_comments_for_canvas(&comments, cfg, &rules);
         let heatmap = compute_heatmap_buckets(&comments, cfg.time_shift_sec, None, 120);
-
-        tokio::fs::create_dir_all(&self.ass_dir).await?;
-        let ass_path = self.ass_dir.join(format!("danmaku_local_{}.ass", ep_id.unsigned_abs()));
-        tokio::fs::write(&ass_path, ass_text.as_bytes()).await?;
 
         let ep_title = title
             .map(str::trim)
@@ -392,7 +387,7 @@ impl DanmakuService {
             total_count: total,
             filtered_count: filtered,
             rendered_count: rendered,
-            ass_path: ass_path.to_string_lossy().to_string(),
+            ass_path: String::new(),
             from_cache: false,
             heatmap: Some(heatmap),
         })
@@ -618,17 +613,23 @@ fn compile_filter_rules(rules: &[DanmakuFilterRule]) -> Vec<CompiledFilter> {
         .collect()
 }
 
-pub fn build_render_items(
+#[allow(clippy::too_many_arguments)]
+fn filter_and_sample_comments(
     comments: &[DanmakuComment],
-    rules: &[DanmakuFilterRule],
+    time_shift_sec: f64,
     to_simplified: bool,
+    block_scroll: bool,
+    block_top: bool,
+    block_bottom: bool,
+    block_color: bool,
     max_count: usize,
-) -> Vec<DanmakuRenderItem> {
+    rules: &[DanmakuFilterRule],
+) -> (Vec<ParsedComment>, usize) {
     let filters = compile_filter_rules(rules);
-    let mut parsed: Vec<DanmakuRenderItem> = comments
+    let mut parsed: Vec<ParsedComment> = comments
         .iter()
         .filter_map(|c| {
-            let mut pc = parse_p_attr(c, 0.0)?;
+            let mut pc = parse_p_attr(c, time_shift_sec)?;
             if to_simplified {
                 pc.text = traditional_to_simplified(&pc.text);
             }
@@ -637,22 +638,28 @@ pub fn build_render_items(
             if trimmed.is_empty() {
                 return None;
             }
+            pc.text = trimmed.to_string();
+            match pc.mode {
+                4 if block_bottom => return None,
+                5 if block_top => return None,
+                1..=3 if block_scroll => return None,
+                _ => {}
+            }
+            if block_color && pc.color_rgb != 0xFFFFFF {
+                return None;
+            }
             if !filters.is_empty() {
-                let lower = trimmed.to_lowercase();
-                if filters.iter().any(|f| f.matches(trimmed, &lower)) {
+                let lower = pc.text.to_lowercase();
+                if filters.iter().any(|f| f.matches(&pc.text, &lower)) {
                     return None;
                 }
             }
-            Some(DanmakuRenderItem {
-                t: pc.time,
-                m: pc.mode,
-                c: pc.color_rgb,
-                s: trimmed.to_string(),
-            })
+            Some(pc)
         })
         .collect();
 
-    parsed.sort_by(|a, b| a.t.total_cmp(&b.t));
+    parsed.sort_by(|a, b| a.time.total_cmp(&b.time));
+    let after_filter = parsed.len();
     let limit = max_count.clamp(100, 30000);
     if parsed.len() > limit {
         let step = parsed.len() as f64 / limit as f64;
@@ -665,7 +672,55 @@ pub fn build_render_items(
         }
         parsed = sampled;
     }
-    parsed
+    (parsed, after_filter)
+}
+
+fn summarize_comments_for_canvas(
+    comments: &[DanmakuComment],
+    cfg: &DanmakuSettings,
+    rules: &[DanmakuFilterRule],
+) -> (usize, usize, usize) {
+    let total = comments.len();
+    let (sampled, after_filter) = filter_and_sample_comments(
+        comments,
+        cfg.time_shift_sec,
+        cfg.traditional_to_simplified,
+        cfg.block_scroll,
+        cfg.block_top,
+        cfg.block_bottom,
+        cfg.block_color,
+        cfg.max_count,
+        rules,
+    );
+    (total, after_filter, sampled.len())
+}
+
+pub fn build_render_items(
+    comments: &[DanmakuComment],
+    rules: &[DanmakuFilterRule],
+    to_simplified: bool,
+    max_count: usize,
+) -> Vec<DanmakuRenderItem> {
+    let (sampled, _) = filter_and_sample_comments(
+        comments,
+        0.0,
+        to_simplified,
+        false,
+        false,
+        false,
+        false,
+        max_count,
+        rules,
+    );
+    sampled
+        .into_iter()
+        .map(|pc| DanmakuRenderItem {
+            t: pc.time,
+            m: pc.mode,
+            c: pc.color_rgb,
+            s: pc.text,
+        })
+        .collect()
 }
 
 fn compute_scroll_region(
@@ -695,53 +750,17 @@ pub fn compile_danmaku_to_ass(
     rules: &[DanmakuFilterRule],
 ) -> (String, usize, usize, usize) {
     let total = comments.len();
-    let filters = compile_filter_rules(rules);
-
-    let mut parsed: Vec<ParsedComment> = comments
-        .iter()
-        .filter_map(|c| {
-            let mut pc = parse_p_attr(c, cfg.time_shift_sec)?;
-            if cfg.traditional_to_simplified {
-                pc.text = traditional_to_simplified(&pc.text);
-            }
-            Some(pc)
-        })
-        .filter(|c| {
-            match c.mode {
-                4 if cfg.block_bottom => return false,
-                5 if cfg.block_top => return false,
-                1..=3 if cfg.block_scroll => return false,
-                _ => {}
-            }
-            if cfg.block_color && c.color_rgb != 0xFFFFFF {
-                return false;
-            }
-            if !filters.is_empty() {
-                let lower = c.text.to_lowercase();
-                if filters.iter().any(|f| f.matches(&c.text, &lower)) {
-                    return false;
-                }
-            }
-            true
-        })
-        .collect();
-
-    parsed.sort_by(|a, b| a.time.total_cmp(&b.time));
-    let after_filter = parsed.len();
-
-    // Uniform downsample if comment count exceeds max_count
-    let max_count = cfg.max_count.clamp(100, 30000);
-    if parsed.len() > max_count {
-        let step = parsed.len() as f64 / max_count as f64;
-        let mut sampled = Vec::with_capacity(max_count);
-        for i in 0..max_count {
-            let idx = ((i as f64) * step) as usize;
-            if let Some(item) = parsed.get(idx) {
-                sampled.push(item.clone());
-            }
-        }
-        parsed = sampled;
-    }
+    let (parsed, after_filter) = filter_and_sample_comments(
+        comments,
+        cfg.time_shift_sec,
+        cfg.traditional_to_simplified,
+        cfg.block_scroll,
+        cfg.block_top,
+        cfg.block_bottom,
+        cfg.block_color,
+        cfg.max_count,
+        rules,
+    );
 
     let font_size = (cfg.font_size.clamp(18, 96)) as f64;
     let line_height = (font_size * 1.24).round();

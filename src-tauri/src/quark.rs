@@ -142,6 +142,12 @@ impl QuarkService {
 
     pub fn clear_runtime_cookie_cache(&self) {
         self.runtime_cookies.write().clear();
+        self.save_locks
+            .write()
+            .retain(|_, v| Arc::strong_count(v) > 1);
+        self.refresh_locks
+            .write()
+            .retain(|_, v| Arc::strong_count(v) > 1);
     }
 
     fn build_api_url(base: &str, path: &str, extra_query: &str) -> String {
@@ -731,6 +737,9 @@ impl QuarkService {
 
     fn get_save_lock(&self, key: &str) -> Arc<Mutex<()>> {
         let mut locks = self.save_locks.write();
+        if locks.len() >= 64 {
+            locks.retain(|_, v| Arc::strong_count(v) > 1);
+        }
         locks
             .entry(key.to_string())
             .or_insert_with(|| Arc::new(Mutex::new(())))
@@ -739,6 +748,9 @@ impl QuarkService {
 
     fn get_refresh_lock(&self, key: &str) -> Arc<Mutex<()>> {
         let mut locks = self.refresh_locks.write();
+        if locks.len() >= 64 {
+            locks.retain(|_, v| Arc::strong_count(v) > 1);
+        }
         locks
             .entry(key.to_string())
             .or_insert_with(|| Arc::new(Mutex::new(())))

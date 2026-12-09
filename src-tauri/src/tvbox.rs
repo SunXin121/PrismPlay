@@ -501,6 +501,32 @@ pub struct TvBoxService {
     proxy_auth: RwLock<String>,
 }
 
+struct InflightPlayGuard<'a> {
+    map: &'a Mutex<HashMap<String, tokio::sync::broadcast::Sender<Result<TvBoxBridgePlayResult, String>>>>,
+    key: Option<String>,
+}
+
+impl<'a> InflightPlayGuard<'a> {
+    fn finish(mut self, outcome: &AppResult<TvBoxBridgePlayResult>) {
+        if let Some(key) = self.key.take() {
+            if let Some(tx) = self.map.lock().remove(&key) {
+                let broadcast_val = outcome.as_ref().cloned().map_err(|e| e.to_string());
+                let _ = tx.send(broadcast_val);
+            }
+        }
+    }
+}
+
+impl Drop for InflightPlayGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(key) = self.key.take() {
+            // Removing and dropping the broadcast Sender immediately wakes any subscribers
+            // with `RecvError::Closed` instead of stalling for 16s on a cancelled leader.
+            let _ = self.map.lock().remove(&key);
+        }
+    }
+}
+
 impl TvBoxService {
     pub fn new() -> AppResult<Self> {
         let http = Client::builder()
@@ -1177,15 +1203,14 @@ impl TvBoxService {
             };
         }
 
+        let inflight_guard = InflightPlayGuard {
+            map: &self.inflight_plays,
+            key: Some(dedup_key),
+        };
         let outcome = self
             .resolve_play_uncached(ep, site_key, flag, episode_id, proxy_port)
             .await;
-
-        let tx_opt = self.inflight_plays.lock().remove(&dedup_key);
-        if let Some(tx) = tx_opt {
-            let broadcast_val = outcome.as_ref().cloned().map_err(|e| e.to_string());
-            let _ = tx.send(broadcast_val);
-        }
+        inflight_guard.finish(&outcome);
         outcome
     }
 
@@ -1714,5 +1739,59 @@ mod tests {
         assert!(s2.sources.video_source_order.is_empty());
         assert_eq!(db.list_live_source_stubs().unwrap().len(), 1);
         assert_eq!(db.list_live_source_stubs().unwrap()[0].key, "my_iptv");
+    }
+
+    #[tokio::test]
+    async fn cancelled_resolve_play_releases_inflight_slot_immediately() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_route = hits.clone();
+        let app = Router::new().route(
+            "/api/play",
+            post(move || {
+                let h = hits_route.clone();
+                async move {
+                    let n = h.fetch_add(1, Ordering::SeqCst);
+                    if n == 0 {
+                        tokio::time::sleep(Duration::from_millis(400)).await;
+                    }
+                    r#"{"url":"https://stream.test/recovered.m3u8","parse":0}"#
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let svc = TvBoxService::new().unwrap();
+        let ep = TvBoxEndpoint {
+            base_url: format!("http://{addr}"),
+            token: String::new(),
+        };
+
+        // Cancel first leader mid-flight
+        let timed_out = tokio::time::timeout(
+            Duration::from_millis(40),
+            svc.resolve_play(&ep, "csp_a", "flag1", "ep1", 18080),
+        )
+        .await;
+        assert!(timed_out.is_err());
+        assert!(
+            svc.inflight_plays.lock().is_empty(),
+            "RAII guard must clean up cancelled inflight entry"
+        );
+
+        // Immediate retry must succeed cleanly without waiting 16s on a poisoned channel
+        let retry = tokio::time::timeout(
+            Duration::from_secs(2),
+            svc.resolve_play(&ep, "csp_a", "flag1", "ep1", 18080),
+        )
+        .await
+        .expect("retry should not hang")
+        .unwrap();
+        assert_eq!(retry.url, "https://stream.test/recovered.m3u8");
     }
 }

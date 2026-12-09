@@ -8,6 +8,7 @@ use crate::m3u8::{
 };
 use crate::media_util::{aes_128_cbc_decrypt, now_unix_secs, resolve_relative_url};
 use crate::models::{DownloadTaskRecord, EnqueueDownloadItem, OfflineEpisodeEntry};
+use crate::ssrf::{is_local_or_private_http_url, parse_proxy_url};
 use futures_util::stream::{self, StreamExt};
 use parking_lot::Mutex;
 use reqwest::header::{HeaderMap, RANGE};
@@ -386,8 +387,12 @@ impl DownloadManager {
         let settings = self.db.load_settings()?;
         let threads = settings.download.threads_per_task.clamp(1, 16);
 
+        let allow_private = is_local_or_private_http_url(&rec.url);
+        parse_proxy_url(&rec.url, allow_private)?;
+
         if rec.task_type == "m3u8" {
-            self.run_m3u8_download(rec, headers, threads, token).await
+            self.run_m3u8_download(rec, headers, threads, allow_private, token)
+                .await
         } else {
             self.run_direct_download(rec, headers, token).await
         }
@@ -398,11 +403,12 @@ impl DownloadManager {
         mut rec: DownloadTaskRecord,
         headers: HeaderMap,
         threads: usize,
+        allow_private: bool,
         token: &CancellationToken,
     ) -> AppResult<()> {
         // 1. Fetch & resolve master -> highest-bandwidth variant if needed
         let (playlist_text, playlist_url) = self
-            .resolve_media_playlist(&rec.url, &headers, token)
+            .resolve_media_playlist(&rec.url, &headers, allow_private, token)
             .await?;
 
         // 2. Apply MoonTV AdFilterService rules when enabled
@@ -414,10 +420,19 @@ impl DownloadManager {
             playlist_text
         };
 
-        // 3. Parse init map, segments & AES-128 keys
+        // 3. Parse init map, segments & AES-128 keys (enforce SSRF privilege monotonicity)
         let parsed = parse_m3u8_media(&filtered_text, &playlist_url)?;
         if parsed.segments.is_empty() {
             return Err(AppError::msg("M3U8 中未找到任何可下载分片"));
+        }
+        if let Some(ref init_uri) = parsed.init_uri {
+            parse_proxy_url(init_uri, allow_private)?;
+        }
+        for seg in &parsed.segments {
+            parse_proxy_url(&seg.url, allow_private)?;
+            if let Some(ref k) = seg.key {
+                parse_proxy_url(&k.uri, allow_private)?;
+            }
         }
 
         let temp_dir = PathBuf::from(&rec.temp_dir);
@@ -650,29 +665,59 @@ impl DownloadManager {
 
         let mut actual_output = final_path.clone();
         if rec.remux_mp4 {
-            let status = tokio::process::Command::new("ffmpeg")
-                .args([
-                    "-y",
-                    "-loglevel",
-                    "error",
-                    "-i",
-                    &merged_ts.to_string_lossy(),
-                    "-c",
-                    "copy",
-                    "-movflags",
-                    "+faststart",
-                    &final_path.to_string_lossy(),
-                ])
-                .status()
-                .await;
-            match status {
-                Ok(st) if st.success() && final_path.exists() => {
-                    merged_bytes = std::fs::metadata(&final_path)
-                        .map(|m| m.len())
-                        .unwrap_or(merged_bytes);
+            let mut cmd = tokio::process::Command::new("ffmpeg");
+            cmd.args([
+                "-y",
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-i",
+                &merged_ts.to_string_lossy(),
+                "-c",
+                "copy",
+                "-movflags",
+                "+faststart",
+                &final_path.to_string_lossy(),
+            ])
+            .kill_on_drop(true)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+
+            #[cfg(windows)]
+            {
+                const CREATE_NO_WINDOW: u32 = 0x08000000;
+                cmd.creation_flags(CREATE_NO_WINDOW);
+            }
+
+            match cmd.spawn() {
+                Ok(mut child) => {
+                    let wait_outcome = tokio::select! {
+                        _ = token.cancelled() => {
+                            let _ = child.start_kill();
+                            let _ = tokio::time::timeout(Duration::from_millis(300), child.wait()).await;
+                            let _ = tokio::fs::remove_file(&final_path).await;
+                            return Ok(());
+                        }
+                        res = tokio::time::timeout(Duration::from_secs(600), child.wait()) => res,
+                    };
+                    match wait_outcome {
+                        Ok(Ok(st)) if st.success() && final_path.exists() => {
+                            merged_bytes = std::fs::metadata(&final_path)
+                                .map(|m| m.len())
+                                .unwrap_or(merged_bytes);
+                        }
+                        _ => {
+                            let _ = child.start_kill();
+                            warn!("[downloader] ffmpeg remux failed or timed out; keeping .ts output");
+                            let ts_fallback = final_path.with_extension("ts");
+                            tokio::fs::rename(&merged_ts, &ts_fallback).await?;
+                            actual_output = ts_fallback;
+                        }
+                    }
                 }
-                _ => {
-                    warn!("[downloader] ffmpeg remux failed; keeping .ts output");
+                Err(_) => {
+                    warn!("[downloader] ffmpeg unavailable; keeping .ts output");
                     let ts_fallback = final_path.with_extension("ts");
                     tokio::fs::rename(&merged_ts, &ts_fallback).await?;
                     actual_output = ts_fallback;
@@ -815,6 +860,7 @@ impl DownloadManager {
         &self,
         url: &str,
         headers: &HeaderMap,
+        allow_private: bool,
         token: &CancellationToken,
     ) -> AppResult<(String, String)> {
         let mut cur_url = url.to_string();
@@ -822,6 +868,7 @@ impl DownloadManager {
             if token.is_cancelled() {
                 return Err(AppError::msg("任务已暂停"));
             }
+            parse_proxy_url(&cur_url, allow_private)?;
             let resp = self
                 .client
                 .get(&cur_url)
@@ -835,8 +882,10 @@ impl DownloadManager {
                 )));
             }
             let final_url = resp.url().to_string();
+            parse_proxy_url(&final_url, allow_private)?;
             let text = resp.text().await?;
             if let Some(best_variant) = pick_best_m3u8_variant(&text, &final_url) {
+                parse_proxy_url(&best_variant, allow_private)?;
                 cur_url = best_variant;
                 continue;
             }

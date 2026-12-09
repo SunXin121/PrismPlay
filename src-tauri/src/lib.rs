@@ -634,12 +634,18 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building PrismPlay");
 
-    app.run(|app_handle, event| match event {
-        RunEvent::WindowEvent {
-            label,
-            event: WindowEvent::Destroyed,
-            ..
-        } if label == "main" => {
+    let shutdown_once = std::sync::atomic::AtomicBool::new(false);
+    app.run(move |app_handle, event| {
+        let should_shutdown = matches!(
+            event,
+            RunEvent::WindowEvent {
+                ref label,
+                event: WindowEvent::Destroyed,
+                ..
+            } if label == "main"
+        ) || matches!(event, RunEvent::Exit);
+
+        if should_shutdown && !shutdown_once.swap(true, std::sync::atomic::Ordering::AcqRel) {
             if let Some(state) = app_handle.try_state::<AppState>() {
                 state.search_stream.cancel(None);
                 state.downloader.pause_all_on_exit();
@@ -649,17 +655,6 @@ pub fn run() {
                 state.db.checkpoint_and_shrink();
             }
         }
-        RunEvent::Exit => {
-            if let Some(state) = app_handle.try_state::<AppState>() {
-                state.search_stream.cancel(None);
-                state.downloader.pause_all_on_exit();
-                state.scheduler.shutdown();
-                state.mpv.stop_blocking();
-                state.proxy.shutdown();
-                state.db.checkpoint_and_shrink();
-            }
-        }
-        _ => {}
     });
 }
 
