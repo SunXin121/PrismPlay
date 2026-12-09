@@ -191,11 +191,281 @@ function seasonsCompatible(a: number | null, b: number | null): boolean {
   return explicit === 1;
 }
 
-function hasMeaningfulProgress(rec: PlayRecord): boolean {
+export function hasMeaningfulPlayProgress(rec: PlayRecord): boolean {
   if (rec.positionSec >= MIN_RESUMABLE_SEC) return true;
   if (rec.episodeIndex > 0) return true;
   const map = parseEpisodeProgressMap(rec.episodeProgressJson);
   return Object.values(map).some((entry) => entry.positionSec >= MIN_RESUMABLE_SEC);
+}
+
+interface RecordIdentity {
+  shareUrlNorm: string;
+  tmdbId: number | null;
+  mediaType: 'movie' | 'tv' | null;
+  titles: Set<string>;
+  year: number | null;
+  season: number | null;
+  clearlyTv: boolean;
+  clearlyMovie: boolean;
+}
+
+function extractRecordIdentity(
+  rec: PlayRecord,
+  simplifiedLookup?: ReadonlyMap<string, string>
+): RecordIdentity {
+  const shareUrlNorm = normalizeShareUrlForMatch(rec.shareUrl);
+  const tmdbId = rec.tmdbId != null && rec.tmdbId > 0 ? rec.tmdbId : null;
+  const mediaType =
+    rec.mediaType === 'tv' ? 'tv' : rec.mediaType === 'movie' ? 'movie' : null;
+
+  const titles = new Set<string>();
+  const t1 = normalizeProgressTitle(rec.title, simplifiedLookup);
+  if (t1) titles.add(t1);
+  const t2 = normalizeProgressTitle(rec.searchTitle, simplifiedLookup);
+  if (t2) titles.add(t2);
+  if (rec.totalEpisodes <= 1) {
+    const t3 = normalizeEpisodeFileTitle(rec.episodeName, simplifiedLookup);
+    if (t3) titles.add(t3);
+  }
+
+  const year =
+    extractYearHint(rec.title, rec.year) ??
+    extractYearHint(rec.searchTitle, null) ??
+    (rec.totalEpisodes <= 1 ? extractYearHint(rec.episodeName, null) : null);
+
+  const epParsed = parseEpisodeFromRecordName(rec.episodeName);
+  const season =
+    extractSeasonHint(rec.title) ?? extractSeasonHint(rec.searchTitle) ?? epParsed.season;
+
+  // Preserve compatibility with legacy pre-fix multi-quality movie records (`mediaType == null`, `totalEpisodes > 1`, `episodeIndex === 0`)
+  const clearlyTv =
+    mediaType === 'tv' || (mediaType !== 'movie' && rec.totalEpisodes > 1 && rec.episodeIndex > 0);
+  const clearlyMovie = mediaType === 'movie';
+
+  return {
+    shareUrlNorm,
+    tmdbId,
+    mediaType,
+    titles,
+    year,
+    season,
+    clearlyTv,
+    clearlyMovie,
+  };
+}
+
+function identitiesConflict(a: RecordIdentity, b: RecordIdentity): boolean {
+  if (a.tmdbId != null && b.tmdbId != null && a.tmdbId !== b.tmdbId) return true;
+  if (a.mediaType && b.mediaType && a.mediaType !== b.mediaType) return true;
+  if (a.clearlyMovie && b.clearlyTv) return true;
+  if (b.clearlyMovie && a.clearlyTv) return true;
+  if (!yearsCompatible(a.year, b.year)) return true;
+  if (
+    a.mediaType === 'tv' ||
+    b.mediaType === 'tv' ||
+    a.clearlyTv ||
+    b.clearlyTv ||
+    a.season != null ||
+    b.season != null
+  ) {
+    if (!seasonsCompatible(a.season, b.season)) return true;
+  }
+  return false;
+}
+
+function identitiesMatch(a: RecordIdentity, b: RecordIdentity): boolean {
+  if (a.shareUrlNorm && b.shareUrlNorm && a.shareUrlNorm === b.shareUrlNorm) {
+    return true;
+  }
+  if (a.tmdbId != null && b.tmdbId != null) {
+    if (a.tmdbId !== b.tmdbId) return false;
+    const mtCompatible = !a.mediaType || !b.mediaType || a.mediaType === b.mediaType;
+    const seasonOk =
+      a.mediaType !== 'tv' &&
+      b.mediaType !== 'tv' &&
+      a.season == null &&
+      b.season == null
+        ? true
+        : seasonsCompatible(a.season, b.season);
+    return mtCompatible && seasonOk;
+  }
+  if (a.titles.size === 0 || b.titles.size === 0) return false;
+  let titleOverlap = false;
+  for (const t of a.titles) {
+    if (b.titles.has(t)) {
+      titleOverlap = true;
+      break;
+    }
+  }
+  if (!titleOverlap) return false;
+  return !identitiesConflict(a, b);
+}
+
+/** Determine whether two persisted `PlayRecord` rows represent the same movie or series season. */
+export function arePlayRecordsSameMedia(
+  a: PlayRecord,
+  b: PlayRecord,
+  simplifiedLookup?: ReadonlyMap<string, string>
+): boolean {
+  if (a.id === b.id) return true;
+  if (a.origin === 'live' || b.origin === 'live') return false;
+  return identitiesMatch(
+    extractRecordIdentity(a, simplifiedLookup),
+    extractRecordIdentity(b, simplifiedLookup)
+  );
+}
+
+export interface PlayRecordGroup {
+  /** Representative merged `PlayRecord` (latest meaningful source, enriched with sibling metadata). */
+  record: PlayRecord;
+  /** All underlying `PlayRecord.id` values belonging to this unified film entry. */
+  memberIds: string[];
+  /** Underlying records in this group, ordered newest first. */
+  members: PlayRecord[];
+}
+
+function compareRecordsRecency(a: PlayRecord, b: PlayRecord): number {
+  const timeDiff = (b.updatedAt || 0) - (a.updatedAt || 0);
+  if (timeDiff !== 0) return timeDiff;
+  const epDiff = (b.episodeIndex || 0) - (a.episodeIndex || 0);
+  if (epDiff !== 0) return epDiff;
+  return (b.positionSec || 0) - (a.positionSec || 0);
+}
+
+/** Non-destructively enrich a primary `PlayRecord` with missing metadata from same-media siblings. */
+export function mergeSiblingMetadataIntoRecord(
+  primary: PlayRecord,
+  siblings: PlayRecord[]
+): PlayRecord {
+  if (siblings.length === 0) return primary;
+  const poster = primary.poster || siblings.find((s) => Boolean(s.poster))?.poster || '';
+  const backdrop = primary.backdrop || siblings.find((s) => Boolean(s.backdrop))?.backdrop || '';
+  const year = primary.year || siblings.find((s) => Boolean(s.year))?.year || '';
+  const tmdbId =
+    primary.tmdbId != null && primary.tmdbId > 0
+      ? primary.tmdbId
+      : (siblings.find((s) => s.tmdbId != null && s.tmdbId > 0)?.tmdbId ?? null);
+  const mediaType =
+    primary.mediaType || siblings.find((s) => Boolean(s.mediaType))?.mediaType || null;
+  const newEpisodes = Math.max(
+    primary.newEpisodes || 0,
+    ...siblings.map((s) => s.newEpisodes || 0)
+  );
+  const isAnime = Boolean(primary.isAnime || siblings.some((s) => s.isAnime));
+  const isDuanju = Boolean(primary.isDuanju || siblings.some((s) => s.isDuanju));
+
+  let episodeProgressJson = primary.episodeProgressJson || '{}';
+  const primaryMap = parseEpisodeProgressMap(episodeProgressJson);
+  if (Object.keys(primaryMap).length === 0) {
+    const donor = siblings.find((s) => {
+      const m = parseEpisodeProgressMap(s.episodeProgressJson);
+      if (Object.keys(m).length === 0) return false;
+      return primary.totalEpisodes <= 1 || s.totalEpisodes === primary.totalEpisodes;
+    });
+    if (donor?.episodeProgressJson) {
+      episodeProgressJson = donor.episodeProgressJson;
+    }
+  }
+
+  return {
+    ...primary,
+    poster,
+    backdrop,
+    year,
+    tmdbId,
+    mediaType,
+    newEpisodes,
+    isAnime,
+    isDuanju,
+    episodeProgressJson,
+  };
+}
+
+/**
+ * Collapse cross-source / multi-link duplicate `PlayRecord` entries representing the same film
+ * or series season into a single canonical watch-history item with synced progress.
+ */
+export function groupPlayRecords(
+  records: PlayRecord[],
+  simplifiedLookup?: ReadonlyMap<string, string>
+): PlayRecordGroup[] {
+  if (records.length === 0) return [];
+  const sorted = [...records].sort(compareRecordsRecency);
+  const buckets: Array<{ members: PlayRecord[]; identities: RecordIdentity[] }> = [];
+
+  for (const rec of sorted) {
+    if (rec.origin === 'live') {
+      buckets.push({ members: [rec], identities: [] });
+      continue;
+    }
+    const idn = extractRecordIdentity(rec, simplifiedLookup);
+    let targetBucket: { members: PlayRecord[]; identities: RecordIdentity[] } | null = null;
+    for (const b of buckets) {
+      if (b.members[0]?.origin === 'live') continue;
+      const matchesAny = b.identities.some((other) => identitiesMatch(idn, other));
+      if (!matchesAny) continue;
+      const conflictsAny = b.identities.some((other) => identitiesConflict(idn, other));
+      if (!conflictsAny) {
+        targetBucket = b;
+        break;
+      }
+    }
+    if (targetBucket) {
+      targetBucket.members.push(rec);
+      targetBucket.identities.push(idn);
+    } else {
+      buckets.push({ members: [rec], identities: [idn] });
+    }
+  }
+
+  const groups: PlayRecordGroup[] = buckets.map((b) => {
+    const members = [...b.members].sort(compareRecordsRecency);
+    if (members.length === 1) {
+      return {
+        record: members[0],
+        memberIds: [members[0].id],
+        members,
+      };
+    }
+    const meaningful = members.filter(hasMeaningfulPlayProgress);
+    const primary = meaningful.length > 0 ? meaningful[0] : members[0];
+    const siblings = members.filter((m) => m.id !== primary.id);
+    return {
+      record: mergeSiblingMetadataIntoRecord(primary, siblings),
+      memberIds: members.map((m) => m.id),
+      members,
+    };
+  });
+
+  groups.sort((a, b) => compareRecordsRecency(a.record, b.record));
+  return groups;
+}
+
+/**
+ * Enrich an incoming `PlayRecord` with metadata from existing same-media records and determine
+ * which older sibling IDs can be safely superseded & removed in SQLite without losing progress.
+ */
+export function findSupersededPlayRecords(
+  incoming: PlayRecord,
+  existingRecords: PlayRecord[],
+  simplifiedLookup?: ReadonlyMap<string, string>
+): { mergedRecord: PlayRecord; supersededIds: string[] } {
+  if (incoming.origin === 'live' || existingRecords.length === 0) {
+    return { mergedRecord: incoming, supersededIds: [] };
+  }
+  const siblings = existingRecords
+    .filter((r) => r.id !== incoming.id && arePlayRecordsSameMedia(incoming, r, simplifiedLookup))
+    .sort(compareRecordsRecency);
+  if (siblings.length === 0) {
+    return { mergedRecord: incoming, supersededIds: [] };
+  }
+  const mergedRecord = mergeSiblingMetadataIntoRecord(incoming, siblings);
+  const incomingMeaningful = hasMeaningfulPlayProgress(incoming);
+  const anySiblingMeaningful = siblings.some(hasMeaningfulPlayProgress);
+  // Never erase a meaningful sibling record when the incoming save is only an accidental 0-4s open
+  const supersededIds =
+    incomingMeaningful || !anySiblingMeaningful ? siblings.map((s) => s.id) : [];
+  return { mergedRecord, supersededIds };
 }
 
 /** Return a safe seek position (0 when negligible or already effectively finished to avoid instant EOF). */
@@ -359,7 +629,7 @@ export function findMatchingPlayRecord(params: {
 
   for (const rec of records) {
     if (rec.origin === 'live') continue;
-    if (!hasMeaningfulProgress(rec)) continue;
+    if (!hasMeaningfulPlayProgress(rec)) continue;
 
     if (rec.id === session.id) {
       candidates.push({ record: rec, matchKind: 'id', isCrossSource: false });
@@ -376,7 +646,8 @@ export function findMatchingPlayRecord(params: {
     const recSeason =
       extractSeasonHint(rec.title) ?? extractSeasonHint(rec.searchTitle) ?? recEpParsed.season;
 
-    if (targetTmdbId != null && rec.tmdbId != null && rec.tmdbId === targetTmdbId) {
+    if (targetTmdbId != null && rec.tmdbId != null && rec.tmdbId > 0) {
+      if (rec.tmdbId !== targetTmdbId) continue;
       const recMt =
         rec.mediaType === 'tv' ? 'tv' : rec.mediaType === 'movie' ? 'movie' : null;
       const mtCompatible =
@@ -389,6 +660,7 @@ export function findMatchingPlayRecord(params: {
         candidates.push({ record: rec, matchKind: 'tmdb', isCrossSource: true });
         continue;
       }
+      continue;
     }
 
     if (targetTitles.size === 0) continue;

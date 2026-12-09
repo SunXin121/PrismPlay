@@ -101,11 +101,6 @@ pub async fn quark_get_session_unified(
 // ─── Quark Netdisk ───────────────────────────────────────────────────────────
 
 #[tauri::command]
-pub async fn quark_validate_cookie(state: State<'_, AppState>, cookie: String) -> AppResult<String> {
-    state.quark.validate_cookie(&cookie).await
-}
-
-#[tauri::command]
 pub async fn quark_transfer_share(
     state: State<'_, AppState>,
     share_url: String,
@@ -529,10 +524,32 @@ pub async fn pansou_search(
     if !settings.pansou.enabled {
         return Err(AppError::msg("PanSou 盘搜已在设置中关闭"));
     }
-    state
+    let enabled_providers = crate::netdisk::enabled_netdisk_providers(&settings);
+    if enabled_providers.is_empty() {
+        return Err(AppError::msg(
+            "尚未启用任何网盘，请先在「网盘配置」中启用至少一个网盘",
+        ));
+    }
+    let effective_cloud_types = crate::netdisk::filter_enabled_pansou_cloud_types(
+        &enabled_providers,
+        cloud_types.as_deref(),
+    );
+    if effective_cloud_types.is_empty() {
+        return Err(AppError::msg(
+            "所选网盘均未启用，请先在「网盘配置」中启用对应网盘",
+        ));
+    }
+    let mut result = state
         .pansou
-        .search(&settings.pansou, &keyword, cloud_types, refresh.unwrap_or(false))
-        .await
+        .search(
+            &settings.pansou,
+            &keyword,
+            Some(effective_cloud_types),
+            refresh.unwrap_or(false),
+        )
+        .await?;
+    crate::pansou::filter_result_by_enabled_providers(&mut result, &enabled_providers);
+    Ok(result)
 }
 
 #[tauri::command]

@@ -129,7 +129,7 @@ export const PlayPage: React.FC<PlayPageProps> = ({
     favoriteKeys,
     toggleFavorite,
     playRecords,
-    refreshPlayRecords,
+    persistPlayRecord,
     setActivePlayMeta,
     setPlayBackdropUrl,
     setHideNavigation,
@@ -832,21 +832,19 @@ export const PlayPage: React.FC<PlayPageProps> = ({
           sess.origin !== 'live' || settings.site.saveLivePlayRecords;
         if (shouldSave) {
           const epIdx = st.episodeIndex ?? episodeIndexRef.current;
-          void api
-            .savePlayRecord(
-              buildSessionPlayRecord({
-                session: sess,
-                episodeIndex: epIdx,
-                positionSec: st.timePos,
-                durationSec: st.duration,
-                lineId: activeLineIdRef.current,
-                quality: activeQualityRef.current,
-                meta: metaRef.current,
-                existingProgressMap: episodeProgressRef.current,
-              })
-            )
-            .then(() => refreshPlayRecords())
-            .catch(() => {});
+          void persistPlayRecord(
+            buildSessionPlayRecord({
+              session: sess,
+              episodeIndex: epIdx,
+              positionSec: st.timePos,
+              durationSec: st.duration,
+              lineId: activeLineIdRef.current,
+              quality: activeQualityRef.current,
+              meta: metaRef.current,
+              existingProgressMap: episodeProgressRef.current,
+            }),
+            { refresh: true }
+          ).catch(() => {});
         }
       }
       // Always stop embedded libmpv when leaving PlayPage so GPU/RAM buffers & proxy caches are released immediately
@@ -854,7 +852,7 @@ export const PlayPage: React.FC<PlayPageProps> = ({
         void api.mpvStop().catch(() => {});
       }
     };
-  }, [sessionId, refreshPlayRecords, settings.site.saveLivePlayRecords]);
+  }, [sessionId, persistPlayRecord, settings.site.saveLivePlayRecords]);
 
   // Auto-match danmaku via canonical 3-stage pipeline (`danmakuService.ts`)
   const autoMatchDanmaku = useCallback(
@@ -1139,7 +1137,7 @@ export const PlayPage: React.FC<PlayPageProps> = ({
             (epIdx === (metaRef.current.initialEpisodeIndex ?? 0)
               ? (metaRef.current.initialDurationSec ?? 0)
               : 0);
-          await api.savePlayRecord(
+          await persistPlayRecord(
             buildSessionPlayRecord({
               session: sess,
               episodeIndex: epIdx,
@@ -1149,9 +1147,9 @@ export const PlayPage: React.FC<PlayPageProps> = ({
               quality: launchedQuality,
               meta: metaRef.current,
               existingProgressMap: episodeProgressRef.current,
-            })
+            }),
+            { refresh: true }
           );
-          void refreshPlayRecords();
         }
 
         if (fallbackNotice) {
@@ -1177,7 +1175,7 @@ export const PlayPage: React.FC<PlayPageProps> = ({
       autoMatchDanmaku,
       getDanmakuCache,
       offlineMap,
-      refreshPlayRecords,
+      persistPlayRecord,
       setActivePlayMeta,
       settings.download?.preferOfflinePlayback,
       settings.site.saveLivePlayRecords,
@@ -1338,6 +1336,24 @@ export const PlayPage: React.FC<PlayPageProps> = ({
             : synced.positionSec;
         if (targetPos >= 5) {
           void api.mpvSeek(targetPos, false).catch(() => {});
+          void persistPlayRecord(
+            buildSessionPlayRecord({
+              session,
+              episodeIndex: curIdx,
+              positionSec: targetPos,
+              durationSec:
+                latest.duration > 1
+                  ? latest.duration
+                  : synced.durationSec > 1
+                    ? synced.durationSec
+                    : 0,
+              lineId: activeLineIdRef.current,
+              quality: activeQualityRef.current || undefined,
+              meta: enrichedMeta,
+              existingProgressMap: episodeProgressRef.current,
+            }),
+            { refresh: true }
+          ).catch(() => {});
           if (synced.label) {
             void api.mpvShowOsd(`已同步上次观看进度 (${synced.label})`, 2500).catch(() => {});
             showToast(`已同步上次观看进度（${synced.label}）`, 'info');
@@ -1358,6 +1374,7 @@ export const PlayPage: React.FC<PlayPageProps> = ({
     mpvState.running,
     mpvState.sessionId,
     mpvState.timePos,
+    persistPlayRecord,
     playRecords,
     session,
     showToast,

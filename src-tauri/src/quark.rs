@@ -1354,7 +1354,17 @@ impl QuarkService {
         settings: &QuarkSettings,
         exclude_fid: Option<&str>,
     ) -> AppResult<usize> {
-        if !settings.auto_cleanup || settings.cookie.trim().is_empty() {
+        self.run_lru_cleanup_with_force(settings, exclude_fid, false)
+            .await
+    }
+
+    pub async fn run_lru_cleanup_with_force(
+        &self,
+        settings: &QuarkSettings,
+        exclude_fid: Option<&str>,
+        force: bool,
+    ) -> AppResult<usize> {
+        if (!force && !settings.auto_cleanup) || settings.cookie.trim().is_empty() {
             return Ok(0);
         }
         let records = self.db.list_netdisk_saved_files(Some("quark"))?;

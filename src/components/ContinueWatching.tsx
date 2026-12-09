@@ -11,7 +11,7 @@ export const ContinueWatching: React.FC = () => {
   const {
     settings,
     proxyPort,
-    playRecords,
+    groupedPlayRecords,
     refreshPlayRecords,
     openPlayRecord,
     showToast,
@@ -19,10 +19,14 @@ export const ContinueWatching: React.FC = () => {
   } = useApp();
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
 
-  if (playRecords.length === 0) return null;
+  if (groupedPlayRecords.length === 0) return null;
 
-  const handleRemove = async (id: string) => {
-    await api.deletePlayRecord(id);
+  const handleRemove = async (memberIds: string[]) => {
+    if (memberIds.length <= 1) {
+      await api.deletePlayRecord(memberIds[0]);
+    } else {
+      await api.deletePlayRecords(memberIds);
+    }
     await refreshPlayRecords();
     showToast('已移除播放记录', 'info');
   };
@@ -52,7 +56,8 @@ export const ContinueWatching: React.FC = () => {
         </button>
       }
     >
-      {playRecords.slice(0, 15).map((rec, idx) => {
+      {groupedPlayRecords.slice(0, 15).map((group, idx) => {
+        const rec = group.record;
         const pct = rec.durationSec > 0 ? (rec.positionSec / rec.durationSec) * 100 : 0;
         const posterUrl = rec.poster
           ? buildSmartPosterUrl(rec.poster, settings, proxyPort, 'w342')
@@ -83,7 +88,7 @@ export const ContinueWatching: React.FC = () => {
               subText={epLabel}
               progress={pct}
               newEpisodes={rec.newEpisodes}
-              onRemove={() => void handleRemove(rec.id)}
+              onRemove={() => void handleRemove(group.memberIds)}
               onClick={() => void openPlayRecord(rec)}
             />
             <p className="text-[11px] text-gray-500 dark:text-gray-400 truncate mt-0.5 tabular-nums">

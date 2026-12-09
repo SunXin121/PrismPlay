@@ -30,6 +30,7 @@ interface SourceSwitchPanelProps {
   meta: PlayContextMeta;
   useLightTextOnBackdrop: boolean;
   onSwitchSession: (next: UnifiedPlaySession, preservePosSec: number, lineId?: string) => void;
+  onResultCountChange?: (count: number) => void;
 }
 
 /**
@@ -43,6 +44,7 @@ export const SourceSwitchPanel: React.FC<SourceSwitchPanelProps> = ({
   meta,
   useLightTextOnBackdrop,
   onSwitchSession,
+  onResultCountChange,
 }) => {
   const { showToast } = useApp();
   const [query, setQuery] = useState(() => meta.title || currentSession.searchTitle || displayTitle);
@@ -161,6 +163,10 @@ export const SourceSwitchPanel: React.FC<SourceSwitchPanelProps> = ({
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items, dedupe, probes, currentSession.id, episodeIndex]);
+
+  useEffect(() => {
+    onResultCountChange?.(displayedItems.length);
+  }, [displayedItems.length, onResultCountChange]);
 
   const handleSelectItem = async (it: CmsVideoItem, lineId?: string) => {
     const key = itemKey(it);

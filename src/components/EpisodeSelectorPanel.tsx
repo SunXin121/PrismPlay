@@ -146,6 +146,8 @@ const EpisodeSelectorPanelInner: React.FC<EpisodeSelectorPanelProps> = ({
     Math.floor(episodeIndex / EPISODES_PER_PAGE)
   );
   const [subsExpanded, setSubsExpanded] = useState(false);
+  const [playSourcesExpanded, setPlaySourcesExpanded] = useState(true);
+  const [playSourceCount, setPlaySourceCount] = useState(0);
   const [namePopup, setNamePopup] = useState<{
     ep: MediaEpisodeItem;
     top: number;
@@ -157,6 +159,12 @@ const EpisodeSelectorPanelInner: React.FC<EpisodeSelectorPanelProps> = ({
   useEffect(() => {
     setViewMode(defaultViewMode);
   }, [session.id, activeLineId, defaultViewMode]);
+
+  useEffect(() => {
+    if (activeTab !== 'sources') {
+      setPlaySourceCount(0);
+    }
+  }, [session.id, activeTab]);
 
   useEffect(() => {
     setCurrentPage(Math.floor(episodeIndex / EPISODES_PER_PAGE));
@@ -198,6 +206,21 @@ const EpisodeSelectorPanelInner: React.FC<EpisodeSelectorPanelProps> = ({
   };
 
   const currentEp = episodes[episodeIndex];
+
+  const pansouKeyword = useMemo(() => {
+    const raw =
+      displayTitle && displayTitle !== 'PrismPlay 播放'
+        ? displayTitle
+        : meta.title || session.searchTitle || '';
+    return raw.trim();
+  }, [displayTitle, meta.title, session.searchTitle]);
+
+  const canAutoSearchPansou = Boolean(
+    session.origin !== 'live' &&
+      pansouKeyword &&
+      !pansouKeyword.startsWith('夸克分享 ') &&
+      !pansouKeyword.includes('://')
+  );
 
   const panelSurfaceClass = useLightTextOnBackdrop
     ? 'bg-black/62 dark:bg-gray-950/68 border-white/20 text-white'
@@ -599,19 +622,70 @@ const EpisodeSelectorPanelInner: React.FC<EpisodeSelectorPanelProps> = ({
       {activeTab === 'sources' && (
         <div className="flex-1 min-h-0 overflow-y-auto py-2 pr-0.5 space-y-3">
           {onSwitchSession && session.origin !== 'live' && (
-            <div className="space-y-1.5">
-              <div className="text-[11px] font-semibold opacity-80 px-0.5">
-                多源测速与智能换源
+            <div
+              className={`rounded-xl border transition-colors ${
+                useLightTextOnBackdrop
+                  ? 'bg-white/5 border-white/12'
+                  : 'bg-gray-50/70 dark:bg-white/[0.03] border-gray-200/70 dark:border-white/10'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => setPlaySourcesExpanded((v) => !v)}
+                aria-expanded={playSourcesExpanded}
+                className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 text-left transition-colors ${
+                  playSourcesExpanded
+                    ? useLightTextOnBackdrop
+                      ? 'border-b border-white/10 rounded-t-xl'
+                      : 'border-b border-gray-200/60 dark:border-white/10 rounded-t-xl'
+                    : 'rounded-xl'
+                } ${
+                  useLightTextOnBackdrop
+                    ? 'text-white/90 hover:bg-white/8'
+                    : 'text-gray-800 dark:text-gray-100 hover:bg-black/[0.03] dark:hover:bg-white/[0.04]'
+                }`}
+              >
+                <span className="flex items-center gap-1.5 min-w-0">
+                  <span className="text-xs font-semibold truncate">多源测速与智能换源</span>
+                  {playSourceCount > 0 && (
+                    <span
+                      className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
+                        useLightTextOnBackdrop
+                          ? 'bg-white/15 text-white/85'
+                          : 'bg-brand-500/12 text-brand-600 dark:text-brand-400'
+                      }`}
+                    >
+                      {playSourceCount}
+                    </span>
+                  )}
+                </span>
+                <span
+                  className={`inline-flex items-center gap-0.5 text-[11px] flex-shrink-0 ${
+                    useLightTextOnBackdrop
+                      ? 'text-white/70'
+                      : 'text-gray-500 dark:text-gray-400'
+                  }`}
+                >
+                  <span>{playSourcesExpanded ? '收起' : '展开'}</span>
+                  {playSourcesExpanded ? (
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  )}
+                </span>
+              </button>
+              <div className={playSourcesExpanded ? 'p-2.5' : 'hidden'}>
+                <SourceSwitchPanel
+                  currentSession={session}
+                  displayTitle={displayTitle}
+                  episodeIndex={episodeIndex}
+                  currentTimePos={currentTimePos}
+                  meta={meta}
+                  useLightTextOnBackdrop={useLightTextOnBackdrop}
+                  onSwitchSession={onSwitchSession}
+                  onResultCountChange={setPlaySourceCount}
+                />
               </div>
-              <SourceSwitchPanel
-                currentSession={session}
-                displayTitle={displayTitle}
-                episodeIndex={episodeIndex}
-                currentTimePos={currentTimePos}
-                meta={meta}
-                useLightTextOnBackdrop={useLightTextOnBackdrop}
-                onSwitchSession={onSwitchSession}
-              />
             </div>
           )}
           <div
@@ -622,7 +696,8 @@ const EpisodeSelectorPanelInner: React.FC<EpisodeSelectorPanelProps> = ({
             }`}
           >
             <PansouPanel
-              keyword={displayTitle}
+              keyword={pansouKeyword}
+              autoSearch={canAutoSearchPansou}
               compact
               mediaMeta={(() => {
                 const savedPos =

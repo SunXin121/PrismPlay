@@ -3,6 +3,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import {
+  buildPancheckBatchInputs,
+  filterHealthyPansouLinks,
+  getEnabledNetdiskProviders,
+  getEnabledPansouCloudTypes,
+  isPancheckResultHealthy,
+} from '@/lib/format';
+import { filterPansouResultByKeyword, scorePansouNoteRelevance } from '@/lib/pansouRelevance';
+import {
   LOCAL_SETTINGS_KEYS,
   applyLocalPrefsToSettings,
   extractLocalPrefsFromSettings,
@@ -49,6 +57,20 @@ describe('settings SSoT & Rust <-> TypeScript contract parity', () => {
       ['AdFilterConfig', DEFAULT_SETTINGS.sources.adFilter as unknown as Record<string, unknown>],
       ['QuarkSettings', DEFAULT_SETTINGS.quark as unknown as Record<string, unknown>],
       ['NetdiskSettings', DEFAULT_SETTINGS.netdisk as unknown as Record<string, unknown>],
+      ['UcNetdiskSettings', DEFAULT_SETTINGS.netdisk.uc as unknown as Record<string, unknown>],
+      [
+        'BaiduNetdiskSettings',
+        DEFAULT_SETTINGS.netdisk.baidu as unknown as Record<string, unknown>,
+      ],
+      [
+        'AccountPasswordNetdiskSettings',
+        DEFAULT_SETTINGS.netdisk.tianyi as unknown as Record<string, unknown>,
+      ],
+      ['CmccNetdiskSettings', DEFAULT_SETTINGS.netdisk.cmcc as unknown as Record<string, unknown>],
+      [
+        'Pan115NetdiskSettings',
+        DEFAULT_SETTINGS.netdisk.pan115 as unknown as Record<string, unknown>,
+      ],
       ['PansouSettings', DEFAULT_SETTINGS.pansou as unknown as Record<string, unknown>],
       ['LiveSettings', DEFAULT_SETTINGS.live as unknown as Record<string, unknown>],
       ['DownloadSettings', DEFAULT_SETTINGS.download as unknown as Record<string, unknown>],
@@ -135,5 +157,194 @@ describe('settings SSoT & Rust <-> TypeScript contract parity', () => {
     assert.equal(merged.mpv.loadingStyle, 'talisman');
     assert.equal(merged.site.siteName, 'PrismPlay');
     assert.equal(merged.home.modules.length, 6);
+  });
+
+  it('derives enabled PanSou cloud types strictly from enabled netdisks and filters problematic pancheck results', () => {
+    const custom = mergeWithDefaultSettings({
+      quark: { ...DEFAULT_SETTINGS.quark, enabled: false },
+      netdisk: {
+        ...DEFAULT_SETTINGS.netdisk,
+        baidu: { ...DEFAULT_SETTINGS.netdisk.baidu, enabled: true },
+        pan123: { ...DEFAULT_SETTINGS.netdisk.pan123, enabled: true },
+        cmcc: { ...DEFAULT_SETTINGS.netdisk.cmcc, enabled: true },
+        pan115: { ...DEFAULT_SETTINGS.netdisk.pan115, enabled: true },
+      },
+    });
+    assert.deepEqual(getEnabledNetdiskProviders(custom), ['baidu', 'pan123', 'cmcc', 'pan115']);
+    assert.deepEqual(getEnabledPansouCloudTypes(custom), ['baidu', '123', 'mobile', '115']);
+
+    assert.equal(isPancheckResultHealthy({ valid: true, contentStatus: 'complete' }), true);
+    assert.equal(isPancheckResultHealthy({ valid: true, contentStatus: 'unchecked' }), true);
+    assert.equal(isPancheckResultHealthy({ valid: true, contentStatus: 'incomplete' }), false);
+    assert.equal(isPancheckResultHealthy({ valid: true, contentStatus: 'empty' }), false);
+    assert.equal(isPancheckResultHealthy({ valid: false, contentStatus: 'unchecked' }), false);
+    assert.equal(
+      isPancheckResultHealthy({ valid: true, rateLimited: true, contentStatus: 'unchecked' }),
+      false
+    );
+    assert.equal(isPancheckResultHealthy(undefined), false);
+  });
+
+  it('builds round-robin deduplicated pancheck batches across all enabled clouds and filters only healthy links', () => {
+    const merged = {
+      quark: [
+        { url: ' https://pan.quark.cn/s/q1 ', password: '111', note: 'q1' },
+        { url: 'https://pan.quark.cn/s/q1', password: '111', note: 'q1-dup' },
+        { url: 'https://pan.quark.cn/s/q2', password: '', note: 'q2' },
+        { url: 'https://pan.quark.cn/s/q3', password: '', note: 'q3' },
+      ],
+      mobile: [
+        { url: 'https://yun.139.com/shareweb/#/w/i/m1', password: '', note: 'm1' },
+        { url: 'https://yun.139.com/shareweb/#/w/i/m2', password: '', note: 'm2' },
+      ],
+      '123': [{ url: 'https://www.123pan.com/s/p1', password: 'abcd', note: 'p1' }],
+      magnet: [{ url: 'magnet:?xt=urn:btih:123', password: '', note: 'skip' }],
+    };
+
+    const batch = buildPancheckBatchInputs(merged, ['quark', 'mobile', '123', 'magnet'], {
+      maxPerCloud: 2,
+      maxTotal: 4,
+    });
+    assert.deepEqual(
+      batch.map((item) => [item.cloudType, item.url, item.password]),
+      [
+        ['quark', 'https://pan.quark.cn/s/q1', '111'],
+        ['cmcc', 'https://yun.139.com/shareweb/#/w/i/m1', ''],
+        ['pan123', 'https://www.123pan.com/s/p1', 'abcd'],
+        ['quark', 'https://pan.quark.cn/s/q2', ''],
+      ]
+    );
+
+    const healthy = filterHealthyPansouLinks(merged.quark, {
+      'https://pan.quark.cn/s/q1': { valid: true, contentStatus: 'complete' },
+      'https://pan.quark.cn/s/q2': { valid: true, contentStatus: 'incomplete' },
+      'https://pan.quark.cn/s/q3': { valid: false, contentStatus: 'unchecked' },
+    });
+    assert.deepEqual(
+      healthy.map((item) => item.note),
+      ['q1']
+    );
+    // Unchecked links must never pass filterHealthyPansouLinks
+    assert.deepEqual(filterHealthyPansouLinks(merged.mobile, {}), []);
+  });
+
+  it('filters unrelated PanSou search results by title relevance with OpenCC and metadata awareness', async () => {
+    // Exact user-reported scenario: searching "走马上任" drops unrelated TG results
+    const raw = {
+      total: 6,
+      mergedByType: {
+        baidu: [
+          {
+            url: 'https://pan.baidu.com/s/bad1',
+            password: '8888',
+            note: '韩剧「我的有罪之人 更新10/12集」(2026)',
+            datetime: '2026-11-18',
+            source: 'tg:TG654TG',
+            images: [],
+          },
+          {
+            url: 'https://pan.baidu.com/s/bad2',
+            password: '',
+            note: '',
+            datetime: '2026-11-18',
+            source: 'tg:TG654TG',
+            images: [],
+          },
+          {
+            url: 'https://pan.baidu.com/s/ok1',
+            password: 'fvgx',
+            note: '走马上任',
+            datetime: '2026-12-09',
+            source: 'plugin:aipan',
+            images: [],
+          },
+          {
+            url: 'https://pan.baidu.com/s/ok2',
+            password: 'yyds',
+            note: '【走马上任】全集 40集 完结',
+            datetime: '2026-12-09',
+            source: 'plugin:ikantv',
+            images: [],
+          },
+          {
+            url: 'https://pan.baidu.com/s/ok3',
+            password: '9ckk',
+            note: '走馬上任 (2026) 【趙本山】 4K SDR S01 40集全',
+            datetime: '2026-12-02',
+            source: 'tg:leoziyuan',
+            images: [],
+          },
+        ],
+        quark: [
+          {
+            url: 'https://pan.quark.cn/s/bad3',
+            password: '',
+            note: '走马观花 2025 4K',
+            datetime: '2026-12-01',
+            source: 'tg:misc',
+            images: [],
+          },
+        ],
+      },
+    };
+
+    const { result, filteredCount } = await filterPansouResultByKeyword(raw, '走马上任');
+    assert.equal(filteredCount, 3);
+    assert.equal(result.total, 3);
+    assert.deepEqual(
+      (result.mergedByType.baidu || []).map((l) => l.url),
+      [
+        'https://pan.baidu.com/s/ok1',
+        'https://pan.baidu.com/s/ok2',
+        'https://pan.baidu.com/s/ok3',
+      ]
+    );
+    assert.equal(result.mergedByType.quark, undefined);
+
+    // Season / year / quality / numeric / subtitle / short-ASCII cases
+    assert.ok(scorePansouNoteRelevance('庆余年 第二季', '庆余年2 全36集 4K') > 0);
+    assert.ok(scorePansouNoteRelevance('庆余年 第二季', '庆余年 S02 2024 4K') > 0);
+    assert.ok(scorePansouNoteRelevance('三体 (2023)', '三体 全30集 4K') > 0);
+    assert.ok(scorePansouNoteRelevance('走马上任 4K', '【走马上任】全集 40集 完结') > 0);
+    assert.ok(scorePansouNoteRelevance('1917 4K', '1917 蓝光原盘') > 0);
+    assert.equal(scorePansouNoteRelevance('1917 4K', '2024 蓝光原盘 4K'), 0);
+    assert.ok(scorePansouNoteRelevance('斗破苍穹：双帝之战', '双帝之战 2026 4K') > 0);
+    assert.ok(scorePansouNoteRelevance('Re:从零开始的异世界生活', '从零开始的异世界生活 4K') > 0);
+    assert.ok(scorePansouNoteRelevance('Dune: Part Two', 'Dune 2 (2024) 4K') > 0);
+    assert.equal(scorePansouNoteRelevance('Dune: Part Two', 'Avatar Part Two 4K'), 0);
+    assert.ok(scorePansouNoteRelevance('F1', 'F1.2025.2160p.WEB-DL') > 0);
+    assert.equal(scorePansouNoteRelevance('F1', 'AF1000 纪录片'), 0);
+
+    // Exact full-keyword matches rank ahead of subtitle-only matches
+    const ranked = await filterPansouResultByKeyword(
+      {
+        total: 2,
+        mergedByType: {
+          quark: [
+            {
+              url: 'https://pan.quark.cn/s/sub',
+              password: '',
+              note: '双帝之战 2026 4K',
+              datetime: '',
+              source: '',
+              images: [],
+            },
+            {
+              url: 'https://pan.quark.cn/s/exact',
+              password: '',
+              note: '斗破苍穹：双帝之战 4K',
+              datetime: '',
+              source: '',
+              images: [],
+            },
+          ],
+        },
+      },
+      '斗破苍穹：双帝之战'
+    );
+    assert.deepEqual(
+      (ranked.result.mergedByType.quark || []).map((l) => l.url),
+      ['https://pan.quark.cn/s/exact', 'https://pan.quark.cn/s/sub']
+    );
   });
 });

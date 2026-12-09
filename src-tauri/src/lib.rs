@@ -302,7 +302,7 @@ pub fn run() {
                 &scheduler,
                 scheduler::BuiltinTaskDeps {
                     db: db.clone(),
-                    quark: quark.clone(),
+                    netdisk: netdisk.clone(),
                     cms: cms.clone(),
                     scripts: Some(scripts.clone()),
                     tvbox: Some(tvbox.clone()),
@@ -375,7 +375,6 @@ pub fn run() {
             commands::get_settings,
             commands::save_settings,
             commands::set_webview_background,
-            commands::quark_validate_cookie,
             commands::quark_open_share_unified,
             commands::quark_get_session_unified,
             commands::quark_transfer_share,

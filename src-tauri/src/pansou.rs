@@ -300,3 +300,56 @@ pub fn apply_keyword_blacklist(res: &mut PansouSearchResult, blacklist: &[String
     });
     res.total = res.merged_by_type.values().map(Vec::len).sum();
 }
+
+/// Retain only cloud buckets belonging to currently enabled netdisk providers.
+pub fn filter_result_by_enabled_providers(
+    res: &mut PansouSearchResult,
+    enabled_providers: &[&str],
+) {
+    res.merged_by_type.retain(|cloud_key, links| {
+        let canonical = crate::netdisk::normalize_provider_alias(cloud_key);
+        enabled_providers.contains(&canonical) && !links.is_empty()
+    });
+    res.total = res.merged_by_type.values().map(Vec::len).sum();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_link(url: &str) -> PansouLink {
+        PansouLink {
+            url: url.into(),
+            password: String::new(),
+            note: "test".into(),
+            datetime: String::new(),
+            source: String::new(),
+            images: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn filters_pansou_result_to_enabled_netdisk_providers_only() {
+        let mut merged = HashMap::new();
+        merged.insert("quark".into(), vec![sample_link("https://pan.quark.cn/s/1")]);
+        merged.insert("baidu".into(), vec![sample_link("https://pan.baidu.com/s/1")]);
+        merged.insert("mobile".into(), vec![sample_link("https://yun.139.com/w/i/1")]);
+        merged.insert("123".into(), vec![sample_link("https://www.123684.com/s/1")]);
+        merged.insert("aliyun".into(), vec![sample_link("https://www.alipan.com/s/1")]);
+        merged.insert("xunlei".into(), vec![sample_link("https://pan.xunlei.com/s/1")]);
+
+        let mut res = PansouSearchResult {
+            total: 6,
+            merged_by_type: merged,
+        };
+        filter_result_by_enabled_providers(&mut res, &["baidu", "cmcc", "pan123"]);
+
+        assert_eq!(res.total, 3);
+        assert!(res.merged_by_type.contains_key("baidu"));
+        assert!(res.merged_by_type.contains_key("mobile"));
+        assert!(res.merged_by_type.contains_key("123"));
+        assert!(!res.merged_by_type.contains_key("quark"));
+        assert!(!res.merged_by_type.contains_key("aliyun"));
+        assert!(!res.merged_by_type.contains_key("xunlei"));
+    }
+}

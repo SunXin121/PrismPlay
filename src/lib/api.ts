@@ -270,7 +270,6 @@ export const api = {
     invoke<void>('set_webview_background', { r, g, b }),
 
   // Quark Netdisk
-  quarkValidateCookie: (cookie: string) => invoke<string>('quark_validate_cookie', { cookie }),
   quarkOpenShareUnified: (shareUrl: string, passcode?: string, title?: string) =>
     invoke<UnifiedPlaySession>('quark_open_share_unified', { shareUrl, passcode, title }),
   quarkGetSessionUnified: (sessionId: string) =>

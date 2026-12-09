@@ -36,6 +36,73 @@ pub const ALL_NETDISK_PROVIDERS: &[&str] = &[
     "quark", "uc", "baidu", "tianyi", "pan123", "cmcc", "pan115",
 ];
 
+pub fn enabled_netdisk_providers(settings: &AppSettings) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if settings.quark.enabled {
+        out.push("quark");
+    }
+    if settings.netdisk.uc.enabled {
+        out.push("uc");
+    }
+    if settings.netdisk.baidu.enabled {
+        out.push("baidu");
+    }
+    if settings.netdisk.tianyi.enabled {
+        out.push("tianyi");
+    }
+    if settings.netdisk.pan123.enabled {
+        out.push("pan123");
+    }
+    if settings.netdisk.cmcc.enabled {
+        out.push("cmcc");
+    }
+    if settings.netdisk.pan115.enabled {
+        out.push("pan115");
+    }
+    out
+}
+
+pub fn provider_to_pansou_cloud_type(provider: &str) -> Option<&'static str> {
+    match normalize_provider_alias(provider) {
+        "quark" => Some("quark"),
+        "uc" => Some("uc"),
+        "baidu" => Some("baidu"),
+        "tianyi" => Some("tianyi"),
+        "pan123" => Some("123"),
+        "cmcc" => Some("mobile"),
+        "pan115" => Some("115"),
+        _ => None,
+    }
+}
+
+pub fn filter_enabled_pansou_cloud_types(
+    enabled_providers: &[&str],
+    requested: Option<&[String]>,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if let Some(req) = requested.filter(|r| !r.is_empty()) {
+        for raw in req {
+            let canonical = normalize_provider_alias(raw);
+            if enabled_providers.contains(&canonical) {
+                if let Some(ct) = provider_to_pansou_cloud_type(canonical) {
+                    if !out.iter().any(|x| x == ct) {
+                        out.push(ct.to_string());
+                    }
+                }
+            }
+        }
+    } else {
+        for &p in enabled_providers {
+            if let Some(ct) = provider_to_pansou_cloud_type(p) {
+                if !out.iter().any(|x| x == ct) {
+                    out.push(ct.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
 pub fn provider_display_name(provider: &str) -> &'static str {
     match provider {
         "quark" => "夸克网盘",
@@ -701,6 +768,125 @@ impl NetDiskManager {
         }
     }
 
+    fn cleanup_policy_for(settings: &AppSettings, provider: &str) -> Option<(bool, bool, usize, f64)> {
+        match provider {
+            "quark" => Some((
+                settings.quark.enabled,
+                settings.quark.auto_cleanup,
+                settings.quark.max_temp_files,
+                settings.quark.max_temp_size_gb,
+            )),
+            "uc" => Some((
+                settings.netdisk.uc.enabled,
+                settings.netdisk.uc.auto_cleanup,
+                settings.netdisk.uc.max_temp_files,
+                settings.netdisk.uc.max_temp_size_gb,
+            )),
+            "baidu" => Some((
+                settings.netdisk.baidu.enabled,
+                settings.netdisk.baidu.auto_cleanup,
+                settings.netdisk.baidu.max_temp_files,
+                settings.netdisk.baidu.max_temp_size_gb,
+            )),
+            "tianyi" => Some((
+                settings.netdisk.tianyi.enabled,
+                settings.netdisk.tianyi.auto_cleanup,
+                settings.netdisk.tianyi.max_temp_files,
+                settings.netdisk.tianyi.max_temp_size_gb,
+            )),
+            "pan123" => Some((
+                settings.netdisk.pan123.enabled,
+                settings.netdisk.pan123.auto_cleanup,
+                settings.netdisk.pan123.max_temp_files,
+                settings.netdisk.pan123.max_temp_size_gb,
+            )),
+            "cmcc" => Some((
+                settings.netdisk.cmcc.enabled,
+                settings.netdisk.cmcc.auto_cleanup,
+                settings.netdisk.cmcc.max_temp_files,
+                settings.netdisk.cmcc.max_temp_size_gb,
+            )),
+            "pan115" => Some((
+                settings.netdisk.pan115.enabled,
+                settings.netdisk.pan115.auto_cleanup,
+                settings.netdisk.pan115.max_temp_files,
+                settings.netdisk.pan115.max_temp_size_gb,
+            )),
+            _ => None,
+        }
+    }
+
+    pub async fn run_lru_cleanup(
+        &self,
+        settings: &AppSettings,
+        provider: &str,
+        keep_saved_fid: Option<&str>,
+        force: bool,
+    ) -> AppResult<usize> {
+        if provider.trim().eq_ignore_ascii_case("all") {
+            let mut total = 0usize;
+            for &p in ALL_NETDISK_PROVIDERS {
+                if let Some((enabled, auto_cleanup, _, _)) = Self::cleanup_policy_for(settings, p) {
+                    if !force && (!enabled || !auto_cleanup) {
+                        continue;
+                    }
+                    total += self
+                        .run_lru_cleanup_single(settings, p, keep_saved_fid, force)
+                        .await
+                        .unwrap_or(0);
+                }
+            }
+            return Ok(total);
+        }
+        let canonical = normalize_provider_alias(provider);
+        self.run_lru_cleanup_single(settings, canonical, keep_saved_fid, force)
+            .await
+    }
+
+    async fn run_lru_cleanup_single(
+        &self,
+        settings: &AppSettings,
+        canonical: &str,
+        keep_saved_fid: Option<&str>,
+        force: bool,
+    ) -> AppResult<usize> {
+        if canonical == "quark" {
+            return self
+                .quark
+                .run_lru_cleanup_with_force(&settings.quark, keep_saved_fid, force)
+                .await;
+        }
+        let Some((_, auto_cleanup, raw_max_files, raw_max_gb)) =
+            Self::cleanup_policy_for(settings, canonical)
+        else {
+            return Ok(0);
+        };
+        if !force && !auto_cleanup {
+            return Ok(0);
+        }
+        let records = self.db.list_netdisk_saved_files(Some(canonical))?;
+        let max_files = raw_max_files.max(1);
+        let max_bytes = (raw_max_gb.max(1.0) * 1024.0 * 1024.0 * 1024.0) as u64;
+        let mut total_size: u64 = records.iter().map(|r| r.size).sum();
+        let mut count = records.len();
+        let mut to_delete = Vec::new();
+        for rec in records {
+            if count <= max_files && total_size <= max_bytes {
+                break;
+            }
+            if keep_saved_fid == Some(rec.saved_fid.as_str()) {
+                continue;
+            }
+            to_delete.push(rec.saved_fid);
+            count = count.saturating_sub(1);
+            total_size = total_size.saturating_sub(rec.size);
+        }
+        if to_delete.is_empty() {
+            return Ok(0);
+        }
+        self.delete_temp_files(settings, canonical, &to_delete).await
+    }
+
     pub async fn run_uc_lru_cleanup(
         &self,
         settings: &NetdiskSettings,
@@ -739,9 +925,37 @@ impl NetDiskManager {
         provider: &str,
         saved_fids: &[String],
     ) -> AppResult<usize> {
+        if saved_fids.is_empty() {
+            return Ok(0);
+        }
         match normalize_provider_alias(provider) {
             "quark" => self.quark.delete_drive_files(&settings.quark.cookie, saved_fids).await,
             "uc" => self.uc_delete_drive_files(&settings.netdisk.uc.cookie, saved_fids).await,
+            "baidu" => self.baidu_delete_drive_files(&settings.netdisk.baidu.cookie, saved_fids).await,
+            "tianyi" => {
+                self.tianyi_delete_drive_files(
+                    &settings.netdisk.tianyi.account,
+                    &settings.netdisk.tianyi.password,
+                    saved_fids,
+                )
+                .await
+            }
+            "pan123" => {
+                self.pan123_delete_drive_files(
+                    &settings.netdisk.pan123.account,
+                    &settings.netdisk.pan123.password,
+                    saved_fids,
+                )
+                .await
+            }
+            "cmcc" => {
+                self.cmcc_delete_drive_files(&settings.netdisk.cmcc.authorization, saved_fids)
+                    .await
+            }
+            "pan115" => {
+                self.pan115_delete_drive_files(&settings.netdisk.pan115.cookie, saved_fids)
+                    .await
+            }
             other => {
                 let mut n = 0;
                 for fid in saved_fids {
@@ -752,6 +966,189 @@ impl NetDiskManager {
                 Ok(n)
             }
         }
+    }
+
+    async fn baidu_delete_drive_files(&self, cookie: &str, fids: &[String]) -> AppResult<usize> {
+        let safe = assert_header_safe(cookie, "百度网盘 Cookie").unwrap_or_default();
+        if !safe.is_empty() {
+            let records = self.db.list_netdisk_saved_files(Some("baidu")).unwrap_or_default();
+            let by_fid: HashMap<&str, &NetdiskSavedFileRecord> = records
+                .iter()
+                .map(|r| (r.saved_fid.as_str(), r))
+                .collect();
+            let paths: Vec<String> = fids
+                .iter()
+                .filter_map(|fid| {
+                    if fid.starts_with('/') {
+                        return Some(fid.clone());
+                    }
+                    by_fid.get(fid.as_str()).and_then(|rec| {
+                        let folder = rec.folder_path.trim().trim_end_matches('/');
+                        let name = rec.file_name.trim().trim_start_matches('/');
+                        if !folder.is_empty() && !name.is_empty() {
+                            Some(format!("{folder}/{name}"))
+                        } else {
+                            None
+                        }
+                    })
+                })
+                .collect();
+            if !paths.is_empty() {
+                if let Ok(filelist_json) = serde_json::to_string(&paths) {
+                    let _ = self
+                        .http
+                        .post("https://pan.baidu.com/api/filemanager?opera=delete&async=2&onnest=fail&channel=chunlei&web=1&app_id=250528&clienttype=0")
+                        .header(USER_AGENT, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
+                        .header(REFERER, "https://pan.baidu.com/disk/main")
+                        .header(COOKIE, &safe)
+                        .form(&[("filelist", filelist_json.as_str())])
+                        .send()
+                        .await;
+                }
+            }
+        }
+        let mut removed = 0;
+        for fid in fids {
+            if self.db.delete_netdisk_saved_file("baidu", fid).is_ok() {
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
+    async fn tianyi_delete_drive_files(
+        &self,
+        account: &str,
+        password: &str,
+        fids: &[String],
+    ) -> AppResult<usize> {
+        if !account.trim().is_empty() && !password.trim().is_empty() {
+            if let Ok(cookie) = self.tianyi_login(account, password).await {
+                let records = self.db.list_netdisk_saved_files(Some("tianyi")).unwrap_or_default();
+                let by_fid: HashMap<&str, &NetdiskSavedFileRecord> = records
+                    .iter()
+                    .map(|r| (r.saved_fid.as_str(), r))
+                    .collect();
+                let task_infos: Vec<Value> = fids
+                    .iter()
+                    .map(|fid| {
+                        let name = by_fid
+                            .get(fid.as_str())
+                            .map(|r| r.file_name.as_str())
+                            .unwrap_or("");
+                        json!({ "fileId": fid, "fileName": name, "isFolder": 0 })
+                    })
+                    .collect();
+                if let Ok(infos_str) = serde_json::to_string(&task_infos) {
+                    let _ = self
+                        .http
+                        .post("https://cloud.189.cn/api/open/batch/createBatchTask.action")
+                        .header(reqwest::header::ACCEPT, "application/json;charset=UTF-8")
+                        .header(COOKIE, &cookie)
+                        .form(&[
+                            ("type", "DELETE"),
+                            ("taskInfos", infos_str.as_str()),
+                            ("targetFolderId", ""),
+                        ])
+                        .send()
+                        .await;
+                }
+            }
+        }
+        let mut removed = 0;
+        for fid in fids {
+            if self.db.delete_netdisk_saved_file("tianyi", fid).is_ok() {
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
+    async fn pan123_delete_drive_files(
+        &self,
+        account: &str,
+        password: &str,
+        fids: &[String],
+    ) -> AppResult<usize> {
+        if !account.trim().is_empty() && !password.trim().is_empty() {
+            if let Ok(token) = self.pan123_login(account, password).await {
+                let trash_list: Vec<Value> = fids
+                    .iter()
+                    .filter_map(|fid| fid.parse::<i64>().ok())
+                    .map(|id| json!({ "FileId": id }))
+                    .collect();
+                if !trash_list.is_empty() {
+                    let _ = self
+                        .http
+                        .post("https://www.123684.com/b/api/file/trash")
+                        .bearer_auth(&token)
+                        .header("platform", "android")
+                        .json(&json!({
+                            "driveId": 0,
+                            "fileTrashInfoList": trash_list,
+                            "operation": true,
+                        }))
+                        .send()
+                        .await;
+                }
+            }
+        }
+        let mut removed = 0;
+        for fid in fids {
+            if self.db.delete_netdisk_saved_file("pan123", fid).is_ok() {
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
+    async fn cmcc_delete_drive_files(&self, authorization: &str, fids: &[String]) -> AppResult<usize> {
+        if !authorization.trim().is_empty() {
+            if let Ok(auth) = cmcc_normalize_auth(authorization) {
+                let _ = self
+                    .http
+                    .post("https://personal-kd-njs.yun.139.com/hcy/file/batchTrash")
+                    .header(reqwest::header::AUTHORIZATION, &auth)
+                    .header(reqwest::header::ORIGIN, "https://yun.139.com")
+                    .header(REFERER, "https://yun.139.com/")
+                    .json(&json!({ "fileIds": fids }))
+                    .send()
+                    .await;
+            }
+        }
+        let mut removed = 0;
+        for fid in fids {
+            if self.db.delete_netdisk_saved_file("cmcc", fid).is_ok() {
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
+    async fn pan115_delete_drive_files(&self, cookie: &str, fids: &[String]) -> AppResult<usize> {
+        let safe = assert_header_safe(cookie, "115 Cookie").unwrap_or_default();
+        if !safe.is_empty() {
+            let form_fields: Vec<(String, String)> = fids
+                .iter()
+                .enumerate()
+                .map(|(i, fid)| (format!("fid[{i}]"), fid.clone()))
+                .collect();
+            let _ = self
+                .http
+                .post("https://webapi.115.com/rb/delete")
+                .header(COOKIE, &safe)
+                .header(REFERER, "https://115.com/")
+                .form(&form_fields)
+                .send()
+                .await;
+        }
+        let mut removed = 0;
+        for fid in fids {
+            if self.db.delete_netdisk_saved_file("pan115", fid).is_ok() {
+                removed += 1;
+            }
+        }
+        Ok(removed)
     }
 
     fn put_session(&self, sess: CachedNetdiskSession) {
@@ -3151,5 +3548,82 @@ mod tests {
         // Asymmetric RSA public exponent (e=65537): deterministic block & rejects invalid short ciphertexts
         assert_eq!(pan115_encrypt(plain), b64);
         assert!(pan115_decrypt("invalid-base64!").is_err());
+    }
+
+    #[test]
+    fn filters_enabled_netdisk_providers_and_pansou_cloud_types() {
+        let mut settings = AppSettings::default();
+        settings.quark.enabled = false;
+        settings.netdisk.baidu.enabled = true;
+        settings.netdisk.pan123.enabled = true;
+        settings.netdisk.cmcc.enabled = true;
+        settings.netdisk.pan115.enabled = true;
+
+        let enabled = enabled_netdisk_providers(&settings);
+        assert_eq!(enabled, vec!["baidu", "pan123", "cmcc", "pan115"]);
+
+        let default_types = filter_enabled_pansou_cloud_types(&enabled, None);
+        assert_eq!(default_types, vec!["baidu", "123", "mobile", "115"]);
+
+        let requested = vec!["quark".into(), "baidu".into(), "139".into(), "aliyun".into()];
+        let filtered = filter_enabled_pansou_cloud_types(&enabled, Some(&requested));
+        assert_eq!(filtered, vec!["baidu", "mobile"]);
+    }
+
+    #[tokio::test]
+    async fn runs_lru_temp_cleanup_across_all_netdisk_providers() {
+        let db = Arc::new(Database::open_in_memory().unwrap());
+        let quark = Arc::new(QuarkService::new(db.clone()).unwrap());
+        let mgr = NetDiskManager::new(db.clone(), quark).unwrap();
+
+        for (i, ts) in [100i64, 200, 300].into_iter().enumerate() {
+            db.upsert_netdisk_saved_file(&NetdiskSavedFileRecord {
+                provider: "baidu".into(),
+                saved_fid: format!("bd_fid_{i}"),
+                share_id: "s1".into(),
+                orig_fid: format!("orig_{i}"),
+                file_name: format!("ep{i}.mp4"),
+                size: 1024,
+                folder_fid: String::new(),
+                folder_path: "/PrismPlay_Temp".into(),
+                last_accessed_at: ts,
+                created_at: ts,
+            })
+            .unwrap();
+        }
+        for (i, ts) in [150i64, 250].into_iter().enumerate() {
+            db.upsert_netdisk_saved_file(&NetdiskSavedFileRecord {
+                provider: "pan115".into(),
+                saved_fid: format!("p115_fid_{i}"),
+                share_id: "s2".into(),
+                orig_fid: format!("orig_{i}"),
+                file_name: format!("m{i}.mkv"),
+                size: 2048,
+                folder_fid: String::new(),
+                folder_path: "/PrismPlay_Temp".into(),
+                last_accessed_at: ts,
+                created_at: ts,
+            })
+            .unwrap();
+        }
+
+        let mut settings = AppSettings::default();
+        settings.netdisk.baidu.enabled = true;
+        settings.netdisk.baidu.auto_cleanup = true;
+        settings.netdisk.baidu.max_temp_files = 1;
+        settings.netdisk.pan115.enabled = true;
+        settings.netdisk.pan115.auto_cleanup = true;
+        settings.netdisk.pan115.max_temp_files = 1;
+
+        let removed = mgr.run_lru_cleanup(&settings, "all", None, false).await.unwrap();
+        assert_eq!(removed, 3);
+
+        let baidu_left = db.list_netdisk_saved_files(Some("baidu")).unwrap();
+        assert_eq!(baidu_left.len(), 1);
+        assert_eq!(baidu_left[0].saved_fid, "bd_fid_2");
+
+        let pan115_left = db.list_netdisk_saved_files(Some("pan115")).unwrap();
+        assert_eq!(pan115_left.len(), 1);
+        assert_eq!(pan115_left[0].saved_fid, "p115_fid_1");
     }
 }

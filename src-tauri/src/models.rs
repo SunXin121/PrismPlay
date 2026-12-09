@@ -2471,33 +2471,102 @@ impl Default for UcNetdiskSettings {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BaiduNetdiskSettings {
     pub enabled: bool,
     pub cookie: String,
+    pub save_path: String,
+    pub auto_cleanup: bool,
+    pub max_temp_files: usize,
+    pub max_temp_size_gb: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+impl Default for BaiduNetdiskSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            cookie: String::new(),
+            save_path: "/PrismPlay_Temp".into(),
+            auto_cleanup: true,
+            max_temp_files: 12,
+            max_temp_size_gb: 80.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AccountPasswordNetdiskSettings {
     pub enabled: bool,
     pub account: String,
     pub password: String,
+    pub save_path: String,
+    pub auto_cleanup: bool,
+    pub max_temp_files: usize,
+    pub max_temp_size_gb: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+impl Default for AccountPasswordNetdiskSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            account: String::new(),
+            password: String::new(),
+            save_path: "/PrismPlay_Temp".into(),
+            auto_cleanup: true,
+            max_temp_files: 12,
+            max_temp_size_gb: 80.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CmccNetdiskSettings {
     pub enabled: bool,
     pub authorization: String,
+    pub save_path: String,
+    pub auto_cleanup: bool,
+    pub max_temp_files: usize,
+    pub max_temp_size_gb: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+impl Default for CmccNetdiskSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            authorization: String::new(),
+            save_path: "/PrismPlay_Temp".into(),
+            auto_cleanup: true,
+            max_temp_files: 12,
+            max_temp_size_gb: 80.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Pan115NetdiskSettings {
     pub enabled: bool,
     pub cookie: String,
+    pub save_path: String,
+    pub auto_cleanup: bool,
+    pub max_temp_files: usize,
+    pub max_temp_size_gb: f64,
+}
+
+impl Default for Pan115NetdiskSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            cookie: String::new(),
+            save_path: "/PrismPlay_Temp".into(),
+            auto_cleanup: true,
+            max_temp_files: 12,
+            max_temp_size_gb: 80.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

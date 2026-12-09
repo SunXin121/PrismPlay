@@ -1,33 +1,36 @@
 /** Extensible string literal union helper that preserves IDE autocomplete and narrowing. */
 export type Extensible<T extends string> = T | (string & {});
 
-export interface UcNetdiskSettings {
-  enabled: boolean;
-  cookie: string;
-  token: string;
+export interface NetdiskCleanupSettings {
   savePath: string;
   autoCleanup: boolean;
   maxTempFiles: number;
   maxTempSizeGb: number;
 }
 
-export interface BaiduNetdiskSettings {
+export interface UcNetdiskSettings extends NetdiskCleanupSettings {
+  enabled: boolean;
+  cookie: string;
+  token: string;
+}
+
+export interface BaiduNetdiskSettings extends NetdiskCleanupSettings {
   enabled: boolean;
   cookie: string;
 }
 
-export interface AccountPasswordNetdiskSettings {
+export interface AccountPasswordNetdiskSettings extends NetdiskCleanupSettings {
   enabled: boolean;
   account: string;
   password: string;
 }
 
-export interface CmccNetdiskSettings {
+export interface CmccNetdiskSettings extends NetdiskCleanupSettings {
   enabled: boolean;
   authorization: string;
 }
 
-export interface Pan115NetdiskSettings {
+export interface Pan115NetdiskSettings extends NetdiskCleanupSettings {
   enabled: boolean;
   cookie: string;
 }

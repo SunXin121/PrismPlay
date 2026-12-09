@@ -7,7 +7,7 @@ use crate::models::{
     ConfigSubscriptionSettings, ScheduledTaskInfo, ScheduledTaskLogEntry,
     ScheduledTaskTriggerResult,
 };
-use crate::quark::QuarkService;
+use crate::netdisk::NetDiskManager;
 use crate::script_engine::ScriptEngineService;
 use crate::tvbox::TvBoxService;
 use crate::update_checker::run_favorite_update_check;
@@ -620,7 +620,7 @@ impl TaskScheduler {
 
 pub struct BuiltinTaskDeps {
     pub db: Arc<Database>,
-    pub quark: Arc<QuarkService>,
+    pub netdisk: Arc<NetDiskManager>,
     pub cms: Arc<CmsService>,
     pub scripts: Option<Arc<ScriptEngineService>>,
     pub tvbox: Option<Arc<TvBoxService>>,
@@ -632,7 +632,7 @@ pub struct BuiltinTaskDeps {
 pub fn register_builtin_tasks(scheduler: &TaskScheduler, deps: BuiltinTaskDeps) {
     let BuiltinTaskDeps {
         db,
-        quark,
+        netdisk,
         cms,
         scripts,
         tvbox,
@@ -641,12 +641,12 @@ pub fn register_builtin_tasks(scheduler: &TaskScheduler, deps: BuiltinTaskDeps) 
     } = deps;
     // 1. Cache & temp-file cleanup (active immediately in Phase 0)
     let db_clean = db.clone();
-    let quark_clean = quark.clone();
+    let netdisk_clean = netdisk.clone();
     scheduler.register_task(
         TaskSpec {
             id: "cache_cleanup".into(),
             name: "缓存与临时转存清理".into(),
-            description: "清理过期弹幕缓存、超限播放记录与临时转存文件".into(),
+            description: "清理过期弹幕缓存、超限播放记录与各网盘临时转存文件".into(),
             default_enabled: true,
             default_interval_secs: 6 * 3600,
             cooldown_secs: 60,
@@ -654,7 +654,7 @@ pub fn register_builtin_tasks(scheduler: &TaskScheduler, deps: BuiltinTaskDeps) 
         },
         move |ctx| {
             let db = db_clean.clone();
-            let quark = quark_clean.clone();
+            let netdisk = netdisk_clean.clone();
             async move {
                 ctx.report_progress(0.2, "正在清理过期弹幕缓存...");
                 let dm_removed = db.clear_danmaku_cache(true)?;
@@ -666,18 +666,17 @@ pub fn register_builtin_tasks(scheduler: &TaskScheduler, deps: BuiltinTaskDeps) 
                     0
                 };
 
-                let mut quark_removed = 0usize;
-                if !ctx.is_cancelled()
-                    && settings.quark.enabled
-                    && settings.quark.auto_cleanup
-                    && !settings.quark.cookie.trim().is_empty()
-                {
-                    ctx.report_progress(0.65, "正在检查夸克临时转存 LRU 阈值...");
-                    quark_removed = quark.run_lru_cleanup(&settings.quark, None).await.unwrap_or(0);
+                let mut netdisk_removed = 0usize;
+                if !ctx.is_cancelled() {
+                    ctx.report_progress(0.65, "正在检查各网盘临时转存 LRU 阈值...");
+                    netdisk_removed = netdisk
+                        .run_lru_cleanup(&settings, "all", None, false)
+                        .await
+                        .unwrap_or(0);
                 }
 
                 Ok(format!(
-                    "完成：过期弹幕 {dm_removed} 条，超限播放记录 {rec_removed} 条，夸克临时文件 {quark_removed} 个"
+                    "完成：过期弹幕 {dm_removed} 条，超限播放记录 {rec_removed} 条，网盘临时文件 {netdisk_removed} 个"
                 ))
             }
         },

@@ -34,9 +34,9 @@ const PansouSettingsSection = lazy(() =>
     default: m.PansouSettingsSection,
   }))
 );
-const QuarkSettingsSection = lazy(() =>
-  import('@/components/settings/QuarkSettingsSection').then((m) => ({
-    default: m.QuarkSettingsSection,
+const NetdiskSettingsSection = lazy(() =>
+  import('@/components/settings/NetdiskSettingsSection').then((m) => ({
+    default: m.NetdiskSettingsSection,
   }))
 );
 const SchedulerSettingsSection = lazy(() =>
@@ -146,7 +146,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ initialTab = 'genera
       case 'tmdb':
         return <TmdbSettingsSection {...commonProps} />;
       case 'quark':
-        return <QuarkSettingsSection {...commonProps} />;
+        return <NetdiskSettingsSection {...commonProps} />;
       case 'pansou':
         return <PansouSettingsSection {...commonProps} />;
       case 'danmaku':

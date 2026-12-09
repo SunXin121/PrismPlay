@@ -47,7 +47,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ initialTab = 'favorite
     favorites,
     refreshFavorites,
     toggleFavorite,
-    playRecords,
+    groupedPlayRecords,
     refreshPlayRecords,
     navigate,
     replaceRoute,
@@ -66,9 +66,20 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ initialTab = 'favorite
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [clearingHistory, setClearingHistory] = useState(false);
 
-  const recordById = useMemo(
-    () => new Map(playRecords.map((r) => [r.id, r])),
-    [playRecords]
+  const recordById = useMemo(() => {
+    const map = new Map<string, (typeof groupedPlayRecords)[number]['record']>();
+    for (const g of groupedPlayRecords) {
+      map.set(g.record.id, g.record);
+      for (const id of g.memberIds) {
+        map.set(id, g.record);
+      }
+    }
+    return map;
+  }, [groupedPlayRecords]);
+
+  const groupByPrimaryId = useMemo(
+    () => new Map(groupedPlayRecords.map((g) => [g.record.id, g])),
+    [groupedPlayRecords]
   );
 
   const filteredFavorites = useMemo(() => {
@@ -101,8 +112,8 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ initialTab = 'favorite
     });
   }, [favorites, filter, recordById]);
 
-  const filteredRecords = useMemo(() => {
-    return playRecords.filter((rec) => {
+  const filteredRecordGroups = useMemo(() => {
+    return groupedPlayRecords.filter(({ record: rec }) => {
       const isLive = rec.origin === 'live' || rec.source === 'live' || rec.source === 'weblive';
       switch (filter) {
         case 'live':
@@ -119,22 +130,22 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ initialTab = 'favorite
           return true;
       }
     });
-  }, [playRecords, filter]);
+  }, [groupedPlayRecords, filter]);
 
   const allTabKeys = useMemo(
     () =>
       tab === 'favorites'
         ? favorites.map((f) => f.key)
-        : playRecords.map((r) => r.id),
-    [tab, favorites, playRecords]
+        : groupedPlayRecords.map((g) => g.record.id),
+    [tab, favorites, groupedPlayRecords]
   );
 
   const visibleKeys = useMemo(
     () =>
       tab === 'favorites'
         ? filteredFavorites.map((f) => f.key)
-        : filteredRecords.map((r) => r.id),
-    [tab, filteredFavorites, filteredRecords]
+        : filteredRecordGroups.map((g) => g.record.id),
+    [tab, filteredFavorites, filteredRecordGroups]
   );
 
   const batch = useBatchSelection(visibleKeys, allTabKeys);
@@ -218,7 +229,10 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ initialTab = 'favorite
         await refreshFavorites();
         showToast(`已移除 ${n} 项收藏`, 'info');
       } else {
-        await api.deletePlayRecords(keys);
+        const allMemberIds = Array.from(
+          new Set(keys.flatMap((k) => groupByPrimaryId.get(k)?.memberIds ?? [k]))
+        );
+        await api.deletePlayRecords(allMemberIds);
         await refreshPlayRecords();
         showToast(`已删除 ${keys.length} 条播放记录`, 'info');
       }
@@ -249,7 +263,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ initialTab = 'favorite
           }}
           options={[
             { label: '收藏夹', value: 'favorites', badge: favorites.length },
-            { label: '观看历史', value: 'history', badge: playRecords.length },
+            { label: '观看历史', value: 'history', badge: groupedPlayRecords.length },
           ]}
         />
 
@@ -307,7 +321,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ initialTab = 'favorite
                 />
                 <span>保存直播记录</span>
               </label>
-              {playRecords.length > 0 && (
+              {groupedPlayRecords.length > 0 && (
                 <>
                   <button
                     type="button"
@@ -536,16 +550,17 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ initialTab = 'favorite
             })}
           </div>
         )
-      ) : filteredRecords.length === 0 ? (
+      ) : filteredRecordGroups.length === 0 ? (
         <div className="py-24 text-center space-y-2.5 text-gray-400">
           <Clock className="w-12 h-12 mx-auto opacity-40" />
           <p className="text-sm font-medium text-gray-600 dark:text-gray-300">
-            {playRecords.length === 0 ? '暂无观看历史' : '无匹配记录'}
+            {groupedPlayRecords.length === 0 ? '暂无观看历史' : '无匹配记录'}
           </p>
         </div>
       ) : (
         <div className="space-y-2.5 max-w-5xl">
-          {filteredRecords.map((rec) => {
+          {filteredRecordGroups.map((group) => {
+            const rec = group.record;
             const pct = rec.durationSec > 0 ? Math.min(100, (rec.positionSec / rec.durationSec) * 100) : 0;
             const poster = buildSmartPosterUrl(rec.poster, settings, proxyPort, 'w185');
             const isSelected = selectedKeys.has(rec.id);
@@ -643,7 +658,11 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ initialTab = 'favorite
                     type="button"
                     onClick={async () => {
                       try {
-                        await api.deletePlayRecord(rec.id);
+                        if (group.memberIds.length <= 1) {
+                          await api.deletePlayRecord(rec.id);
+                        } else {
+                          await api.deletePlayRecords(group.memberIds);
+                        }
                         unselectMany([rec.id]);
                         await refreshPlayRecords();
                       } catch (e) {

@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   CheckCircle2,
   Copy,
   ExternalLink,
@@ -10,19 +9,22 @@ import {
   Loader2,
   Play,
   RefreshCw,
-  ShieldCheck,
-  Square,
-  XCircle,
 } from 'lucide-react';
 import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
 import { openExternalUrl } from '@/lib/tauri';
 import {
+  buildPancheckBatchInputs,
   CLOUD_TYPE_COLORS,
   CLOUD_TYPE_LABELS,
   detectNetdiskLinkLocal,
   extractNoteTags,
+  filterHealthyPansouLinks,
+  getEnabledNetdiskProviders,
+  getEnabledPansouCloudTypes,
+  isPancheckResultHealthy,
   normalizeCloudToProvider,
 } from '@/lib/format';
+import { filterPansouResultByKeyword } from '@/lib/pansouRelevance';
 import { useApp } from '@/store/appStore';
 import type {
   PancheckLinkResult,
@@ -41,22 +43,6 @@ interface PansouPanelProps {
 }
 
 const QUALITY_FILTERS = ['全部', '4K', 'Remux', '杜比视界', 'HDR', '高帧率', '中字'];
-const CHECKABLE_CLOUDS = new Set([
-  'quark',
-  'uc',
-  'baidu',
-  'aliyun',
-  'tianyi',
-  'mobile',
-  'cmcc',
-  '139',
-  '115',
-  'pan115',
-  '123',
-  'pan123',
-  'xunlei',
-  'http',
-]);
 
 export const PansouPanel: React.FC<PansouPanelProps> = ({
   keyword,
@@ -68,24 +54,44 @@ export const PansouPanel: React.FC<PansouPanelProps> = ({
   const [result, setResult] = useState<PansouSearchResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [activeCloud, setActiveCloud] = useState<string>('quark');
+  const [activeCloud, setActiveCloud] = useState<string>('');
   const [qualityFilter, setQualityFilter] = useState<string>('全部');
   const [playingUrl, setPlayingUrl] = useState<string | null>(null);
   const [transferringUrl, setTransferringUrl] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
+  const [checkError, setCheckError] = useState('');
   const [checkProgress, setCheckProgress] = useState<{ completed: number; total: number } | null>(
     null
   );
   const [checkMap, setCheckMap] = useState<Record<string, PancheckLinkResult>>({});
-  const [onlyValid, setOnlyValid] = useState(false);
-  const [onlyComplete, setOnlyComplete] = useState(false);
+  const [filteredIrrelevantCount, setFilteredIrrelevantCount] = useState(0);
   const [viewerImages, setViewerImages] = useState<ViewerImage[]>([]);
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
 
+  const mountedRef = useRef(true);
+  const searchSeqRef = useRef(0);
   const activeTaskIdRef = useRef<string | null>(null);
   const pollTimerRef = useRef<number | null>(null);
+  const lastAutoSearchKeyRef = useRef<string>('');
 
   const hasConfig = Boolean(settings.pansou.enabled && settings.pansou.apiUrl.trim());
+
+  const enabledProviders = useMemo(
+    () => getEnabledNetdiskProviders(settings),
+    [settings.netdisk, settings.quark]
+  );
+
+  const enabledProviderSet = useMemo(
+    () => new Set<string>(enabledProviders),
+    [enabledProviders]
+  );
+
+  const enabledCloudTypes = useMemo(
+    () => getEnabledPansouCloudTypes(settings),
+    [settings.netdisk, settings.quark]
+  );
+
+  const enabledCloudSig = useMemo(() => enabledCloudTypes.join(','), [enabledCloudTypes]);
 
   const configuredProviderSet = useMemo(() => {
     const s = new Set<string>();
@@ -112,10 +118,15 @@ export const PansouPanel: React.FC<PansouPanelProps> = ({
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      searchSeqRef.current += 1;
+      lastAutoSearchKeyRef.current = '';
       stopPolling();
       if (activeTaskIdRef.current && isTauriRuntime()) {
         void api.pancheckCancel(activeTaskIdRef.current).catch(() => {});
+        activeTaskIdRef.current = null;
       }
     };
   }, [stopPolling]);
@@ -123,178 +134,251 @@ export const PansouPanel: React.FC<PansouPanelProps> = ({
   const sortCloudKeys = useCallback(
     (merged: Record<string, PansouLink[]>) => {
       const prioritize = settings.pansou.prioritizeConfigured !== false;
-      return Object.keys(merged).sort((a, b) => {
-        if (prioritize) {
-          const pa = normalizeCloudToProvider(a);
-          const pb = normalizeCloudToProvider(b);
-          const ca = pa ? configuredProviderSet.has(pa) : false;
-          const cb = pb ? configuredProviderSet.has(pb) : false;
-          if (ca !== cb) return ca ? -1 : 1;
-          if ((pa !== null) !== (pb !== null)) return pa !== null ? -1 : 1;
-        }
-        if (a === 'quark') return -1;
-        if (b === 'quark') return 1;
-        return (merged[b]?.length || 0) - (merged[a]?.length || 0);
-      });
+      return Object.keys(merged)
+        .filter((k) => {
+          const prov = normalizeCloudToProvider(k);
+          return prov !== null && enabledProviderSet.has(prov);
+        })
+        .sort((a, b) => {
+          if (prioritize) {
+            const pa = normalizeCloudToProvider(a);
+            const pb = normalizeCloudToProvider(b);
+            const ca = pa ? configuredProviderSet.has(pa) : false;
+            const cb = pb ? configuredProviderSet.has(pb) : false;
+            if (ca !== cb) return ca ? -1 : 1;
+          }
+          return (merged[b]?.length || 0) - (merged[a]?.length || 0);
+        });
     },
-    [configuredProviderSet, settings.pansou.prioritizeConfigured]
+    [configuredProviderSet, enabledProviderSet, settings.pansou.prioritizeConfigured]
+  );
+
+  const startAutoCheck = useCallback(
+    async (
+      res: PansouSearchResult,
+      orderedCloudKeys: string[],
+      seq: number,
+      force: boolean
+    ) => {
+      const inputs = buildPancheckBatchInputs(res.mergedByType || {}, orderedCloudKeys);
+      if (inputs.length === 0) {
+        setChecking(false);
+        setCheckProgress(null);
+        return;
+      }
+
+      setChecking(true);
+      setCheckError('');
+      setCheckProgress({ completed: 0, total: inputs.length });
+
+      try {
+        const task = await api.pancheckStart(inputs, force);
+        if (!mountedRef.current || seq !== searchSeqRef.current) {
+          void api.pancheckCancel(task.taskId).catch(() => {});
+          return;
+        }
+        activeTaskIdRef.current = task.taskId;
+        let lastCompleted = -1;
+
+        const applyStatus = (st: typeof task) => {
+          if (!mountedRef.current || seq !== searchSeqRef.current) return;
+          if (st.completed !== lastCompleted || st.state !== 'running') {
+            lastCompleted = st.completed;
+            setCheckProgress({ completed: st.completed, total: st.total });
+            if (st.results.length > 0) {
+              setCheckMap((prev) => {
+                const next = { ...prev };
+                for (const r of st.results) {
+                  next[r.url.trim()] = r;
+                }
+                return next;
+              });
+            }
+          }
+          if (st.state !== 'running') {
+            stopPolling();
+            if (activeTaskIdRef.current === st.taskId) {
+              activeTaskIdRef.current = null;
+            }
+            setChecking(false);
+          }
+        };
+
+        applyStatus(task);
+        if (task.state === 'running') {
+          pollTimerRef.current = window.setInterval(() => {
+            const tid = activeTaskIdRef.current;
+            if (!tid || !mountedRef.current || seq !== searchSeqRef.current) {
+              stopPolling();
+              return;
+            }
+            api
+              .pancheckStatus(tid)
+              .then((st) => {
+                if (!mountedRef.current || seq !== searchSeqRef.current) return;
+                if (st) {
+                  applyStatus(st);
+                } else {
+                  stopPolling();
+                  if (activeTaskIdRef.current === tid) {
+                    activeTaskIdRef.current = null;
+                  }
+                  setChecking(false);
+                }
+              })
+              .catch(() => {});
+          }, 550);
+        }
+      } catch (e) {
+        if (!mountedRef.current || seq !== searchSeqRef.current) return;
+        setChecking(false);
+        setCheckProgress(null);
+        setCheckError(getErrorMessage(e, '自动测活失败'));
+      }
+    },
+    [stopPolling]
   );
 
   const runSearch = useCallback(
     async (kw: string, refresh = false) => {
       const clean = kw.trim();
       if (!clean) return;
-      if (!isTauriRuntime() || !hasConfig) return;
+      if (!isTauriRuntime() || !hasConfig || enabledCloudTypes.length === 0) return;
+
+      const seq = ++searchSeqRef.current;
       stopPolling();
       if (activeTaskIdRef.current) {
         void api.pancheckCancel(activeTaskIdRef.current).catch(() => {});
         activeTaskIdRef.current = null;
       }
       setChecking(false);
+      setCheckError('');
       setCheckProgress(null);
       setLoading(true);
       setError('');
+      setResult(null);
+      setCheckMap({});
+      setFilteredIrrelevantCount(0);
+      setActiveCloud('');
+
       try {
-        const res = await api.pansouSearch(clean, undefined, refresh);
+        const rawRes = await api.pansouSearch(clean, enabledCloudTypes, refresh);
+        if (!mountedRef.current || seq !== searchSeqRef.current) return;
+        const { result: res, filteredCount: irrelevantCount } = await filterPansouResultByKeyword(
+          rawRes,
+          clean
+        );
+        if (!mountedRef.current || seq !== searchSeqRef.current) return;
+        setFilteredIrrelevantCount(irrelevantCount);
         setResult(res);
-        setCheckMap({});
         const keys = sortCloudKeys(res.mergedByType || {});
-        if (keys.length > 0) {
-          setActiveCloud(keys[0]);
-        }
+        setActiveCloud(keys[0] || '');
+        setLoading(false);
+        void startAutoCheck(res, keys, seq, refresh);
       } catch (e) {
+        if (!mountedRef.current || seq !== searchSeqRef.current) return;
         setError(getErrorMessage(e, '盘搜请求失败'));
-      } finally {
         setLoading(false);
       }
     },
-    [hasConfig, sortCloudKeys, stopPolling]
+    [enabledCloudTypes, hasConfig, sortCloudKeys, startAutoCheck, stopPolling]
   );
 
   useEffect(() => {
-    if (autoSearch && keyword.trim() && hasConfig) {
-      void runSearch(keyword, false);
+    setQualityFilter('全部');
+  }, [keyword]);
+
+  useEffect(() => {
+    const clean = keyword.trim();
+    if (!autoSearch || !clean || !hasConfig || enabledCloudTypes.length === 0) return;
+    const autoKey = `${clean}|${enabledCloudSig}`;
+    if (lastAutoSearchKeyRef.current === autoKey) return;
+    lastAutoSearchKeyRef.current = autoKey;
+    void runSearch(clean, false);
+  }, [autoSearch, keyword, hasConfig, enabledCloudTypes.length, enabledCloudSig, runSearch]);
+
+  const allEnabledRawLinks = useMemo(() => {
+    const merged = result?.mergedByType || {};
+    const keys = sortCloudKeys(merged);
+    const seen = new Set<string>();
+    const all: PansouLink[] = [];
+    for (const k of keys) {
+      for (const item of merged[k] || []) {
+        const cleanUrl = (item.url || '').trim();
+        if (!cleanUrl || seen.has(cleanUrl)) continue;
+        seen.add(cleanUrl);
+        all.push(item);
+      }
     }
-  }, [autoSearch, keyword, hasConfig, runSearch]);
+    return all;
+  }, [result, sortCloudKeys]);
 
   const cloudTabs = useMemo(() => {
     const merged = result?.mergedByType || {};
     const keys = sortCloudKeys(merged);
-    return keys.map((k) => {
+    const tabs: Array<{ value: string; label: string; badge: number }> = [];
+    for (const k of keys) {
+      const remaining = filterHealthyPansouLinks(merged[k] || [], checkMap).length;
+      if (remaining <= 0) continue;
       const prov = normalizeCloudToProvider(k);
       const isConfigured = prov ? configuredProviderSet.has(prov) : false;
-      return {
+      tabs.push({
         value: k,
         label: `${isConfigured ? '★ ' : ''}${CLOUD_TYPE_LABELS[k] || k.toUpperCase()}`,
-        badge: merged[k]?.length || 0,
-      };
-    });
-  }, [result, sortCloudKeys, configuredProviderSet]);
+        badge: remaining,
+      });
+    }
+    return tabs;
+  }, [result, sortCloudKeys, configuredProviderSet, checkMap]);
+
+  const effectiveActiveCloud = useMemo(() => {
+    if (cloudTabs.some((t) => t.value === activeCloud)) return activeCloud;
+    return cloudTabs[0]?.value || '';
+  }, [cloudTabs, activeCloud]);
+
+  useEffect(() => {
+    if (effectiveActiveCloud && effectiveActiveCloud !== activeCloud) {
+      setActiveCloud(effectiveActiveCloud);
+    }
+  }, [effectiveActiveCloud, activeCloud]);
+
+  const totalRemainingLinks = useMemo(
+    () => cloudTabs.reduce((acc, t) => acc + (t.badge || 0), 0),
+    [cloudTabs]
+  );
+
+  const filteredOutCount = useMemo(() => {
+    let count = 0;
+    for (const item of allEnabledRawLinks) {
+      const st = checkMap[item.url.trim()];
+      if (st && !isPancheckResultHealthy(st)) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [allEnabledRawLinks, checkMap]);
+
+  const totalFilteredOutCount = filteredIrrelevantCount + filteredOutCount;
+
+  const activeRawLinks = useMemo(
+    () => (effectiveActiveCloud ? result?.mergedByType?.[effectiveActiveCloud] || [] : []),
+    [result, effectiveActiveCloud]
+  );
+
+  const activeHealthyLinks = useMemo(
+    () => filterHealthyPansouLinks(activeRawLinks, checkMap),
+    [activeRawLinks, checkMap]
+  );
 
   const visibleLinks = useMemo(() => {
-    const list = result?.mergedByType?.[activeCloud] || [];
-    return list.filter((item) => {
-      const st = checkMap[item.url];
-      if (onlyValid && st && !st.valid) return false;
-      if (onlyComplete && st && (!st.valid || st.contentStatus === 'incomplete')) return false;
+    return activeHealthyLinks.filter((item) => {
       if (qualityFilter !== '全部') {
         const tags = extractNoteTags(`${item.note} ${item.source}`);
         if (!tags.includes(qualityFilter)) return false;
       }
       return true;
     });
-  }, [result, activeCloud, qualityFilter, onlyValid, onlyComplete, checkMap]);
-
-  const hasIncompleteChecked = useMemo(() => {
-    const list = result?.mergedByType?.[activeCloud] || [];
-    return list.some((item) => {
-      const st = checkMap[item.url];
-      return st?.valid && st.contentStatus === 'incomplete';
-    });
-  }, [result, activeCloud, checkMap]);
-
-  const canBatchCheck =
-    CHECKABLE_CLOUDS.has(activeCloud.toLowerCase()) &&
-    (result?.mergedByType?.[activeCloud]?.length || 0) > 0;
-
-  const handleCancelBatchCheck = async () => {
-    stopPolling();
-    if (activeTaskIdRef.current) {
-      await api.pancheckCancel(activeTaskIdRef.current).catch(() => {});
-      activeTaskIdRef.current = null;
-    }
-    setChecking(false);
-    showToast('已取消批量验活', 'info');
-  };
-
-  const handleBatchCheck = async () => {
-    const links = (result?.mergedByType?.[activeCloud] || []).slice(0, 40);
-    if (links.length === 0) return;
-    stopPolling();
-    setChecking(true);
-    setCheckProgress({ completed: 0, total: links.length });
-    try {
-      const task = await api.pancheckStart(
-        links.map((l) => ({
-          url: l.url,
-          password: l.password || '',
-          cloudType: normalizeCloudToProvider(activeCloud) || activeCloud,
-          note: l.note || null,
-        })),
-        false
-      );
-      activeTaskIdRef.current = task.taskId;
-
-      const applyStatus = (st: typeof task) => {
-        setCheckProgress({ completed: st.completed, total: st.total });
-        if (st.results.length > 0) {
-          setCheckMap((prev) => {
-            const next = { ...prev };
-            for (const r of st.results) next[r.url] = r;
-            return next;
-          });
-        }
-        if (st.state !== 'running') {
-          stopPolling();
-          activeTaskIdRef.current = null;
-          setChecking(false);
-          if (st.state === 'completed') {
-            const incSuffix =
-              st.incompleteCount > 0 ? `（其中 ${st.incompleteCount} 个缺集）` : '';
-            showToast(
-              `验活完成：${st.validCount}/${st.total} 个 ${CLOUD_TYPE_LABELS[activeCloud] || activeCloud} 链接有效${incSuffix}`,
-              st.incompleteCount > 0 ? 'info' : 'success'
-            );
-          }
-        }
-      };
-
-      applyStatus(task);
-      if (task.state === 'running') {
-        pollTimerRef.current = window.setInterval(() => {
-          const tid = activeTaskIdRef.current;
-          if (!tid) {
-            stopPolling();
-            return;
-          }
-          api
-            .pancheckStatus(tid)
-            .then((st) => {
-              if (st) applyStatus(st);
-              else {
-                stopPolling();
-                setChecking(false);
-              }
-            })
-            .catch(() => {});
-        }, 550);
-      }
-    } catch (e) {
-      setChecking(false);
-      setCheckProgress(null);
-      showToast(getErrorMessage(e, '启动批量验活失败'), 'error');
-    }
-  };
+  }, [activeHealthyLinks, qualityFilter]);
 
   const handlePlay = async (link: PansouLink, providerHint: string) => {
     setPlayingUrl(link.url);
@@ -360,17 +444,60 @@ export const PansouPanel: React.FC<PansouPanelProps> = ({
     );
   }
 
+  if (enabledProviders.length === 0) {
+    return (
+      <div className="rounded-2xl border border-dashed border-gray-300 dark:border-gray-700 bg-gray-50/60 dark:bg-gray-900/50 p-6 text-center">
+        <HardDrive className="w-8 h-8 mx-auto mb-2 text-brand-500/80" />
+        <p className="text-sm font-medium text-gray-800 dark:text-gray-200 mb-3">
+          尚未启用任何网盘，请先在网盘配置中启用需要搜索的网盘
+        </p>
+        <button
+          type="button"
+          onClick={() => navigate({ name: 'settings', tab: 'quark' })}
+          className="px-4 py-1.5 rounded-lg text-xs font-semibold bg-brand-600 hover:bg-brand-500 text-white transition-colors"
+        >
+          前往网盘配置
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-3.5">
       {/* Header Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-2 min-w-0 flex-wrap">
           <span className="text-sm font-semibold text-gray-900 dark:text-gray-100">
             网盘资源
           </span>
-          {result && (
+          {result && (!checking || totalRemainingLinks > 0) && (
             <span className="px-2 py-0.5 rounded-full text-[11px] bg-brand-500/15 text-brand-600 dark:text-brand-400 font-medium">
-              共 {result.total} 条
+              共 {totalRemainingLinks} 条
+            </span>
+          )}
+          {checking && (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-sky-500/15 text-sky-600 dark:text-sky-300 font-medium">
+              <Loader2 className="w-3 h-3 animate-spin" />
+              <span>
+                自动测活中 {checkProgress?.completed || 0}/{checkProgress?.total || 0}
+              </span>
+            </span>
+          )}
+          {totalFilteredOutCount > 0 && (
+            <span
+              className="px-2 py-0.5 rounded-full text-[10px] bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400"
+              title={[
+                filteredIrrelevantCount > 0 ? `不相关结果 ${filteredIrrelevantCount} 条` : '',
+                filteredOutCount > 0 ? `失效或异常链接 ${filteredOutCount} 条` : '',
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            >
+              {filteredIrrelevantCount > 0 && filteredOutCount > 0
+                ? `已过滤 ${totalFilteredOutCount} 条`
+                : filteredIrrelevantCount > 0
+                  ? `已过滤 ${filteredIrrelevantCount} 条无关`
+                  : `已过滤 ${filteredOutCount} 条异常`}
             </span>
           )}
           {settings.pansou.keywordBlacklist?.length > 0 && (
@@ -381,70 +508,15 @@ export const PansouPanel: React.FC<PansouPanelProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 flex-wrap">
-          {canBatchCheck && (
-            <>
-              {checking ? (
-                <button
-                  type="button"
-                  onClick={() => void handleCancelBatchCheck()}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-300 border border-rose-500/25 transition-colors"
-                >
-                  <Square className="w-3 h-3 fill-current" />
-                  <span>
-                    停止 ({checkProgress?.completed || 0}/{checkProgress?.total || 0})
-                  </span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => void handleBatchCheck()}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-sky-500/15 hover:bg-sky-500/25 text-sky-600 dark:text-sky-300 border border-sky-500/25 transition-colors"
-                >
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>批量验活</span>
-                </button>
-              )}
-              {Object.keys(checkMap).length > 0 && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setOnlyValid((v) => !v)}
-                    className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
-                      onlyValid
-                        ? 'bg-brand-500/20 text-brand-600 dark:text-brand-300 border-brand-500/40'
-                        : 'bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 border-transparent'
-                    }`}
-                  >
-                    隐藏失效
-                  </button>
-                  {(hasIncompleteChecked || onlyComplete) && (
-                    <button
-                      type="button"
-                      onClick={() => setOnlyComplete((v) => !v)}
-                      className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
-                        onlyComplete
-                          ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
-                          : 'bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 border-transparent'
-                      }`}
-                      title="隐藏失效和缺集的链接"
-                    >
-                      仅看完整
-                    </button>
-                  )}
-                </>
-              )}
-            </>
-          )}
-
           <button
             type="button"
             onClick={() => void runSearch(keyword, true)}
             disabled={loading || !keyword.trim()}
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200 disabled:opacity-50 transition-colors"
-            title="强制刷新盘搜缓存"
+            title="强制刷新盘搜并重新测活"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>{result ? '刷新' : '开始搜盘'}</span>
+            <span>{result || checking ? '刷新' : '开始搜盘'}</span>
           </button>
         </div>
       </div>
@@ -454,7 +526,7 @@ export const PansouPanel: React.FC<PansouPanelProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <CapsuleSwitch
             options={cloudTabs}
-            active={activeCloud}
+            active={effectiveActiveCloud}
             onChange={setActiveCloud}
             size="sm"
           />
@@ -492,20 +564,46 @@ export const PansouPanel: React.FC<PansouPanelProps> = ({
         </div>
       )}
 
-      {!loading && !error && result && visibleLinks.length === 0 && (
+      {!loading && !error && checkError && (
+        <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-700 dark:text-amber-300">
+          {checkError}
+        </div>
+      )}
+
+      {!loading && !error && result && checking && totalRemainingLinks === 0 && (
+        <div className="flex items-center justify-center gap-2 py-10 text-xs sm:text-sm text-gray-500 dark:text-gray-400">
+          <Loader2 className="w-4 h-4 animate-spin text-sky-500" />
+          <span>
+            正在自动测活网盘资源 ({checkProgress?.completed || 0}/{checkProgress?.total || 0}
+            )，仅展示可用选项...
+          </span>
+        </div>
+      )}
+
+      {!loading && !error && !checking && !checkError && result && totalRemainingLinks === 0 && (
         <div className="py-8 text-center text-xs text-gray-500 dark:text-gray-400">
-          没有符合当前筛选条件的资源
+          {allEnabledRawLinks.length === 0
+            ? filteredIrrelevantCount > 0
+              ? `未搜索到与「${keyword}」相关的可用网盘资源（已过滤 ${filteredIrrelevantCount} 条不相关结果）`
+              : `未搜索到「${keyword}」的可用网盘资源`
+            : `自动测活完成，暂无正常可用网盘资源（已过滤 ${filteredOutCount || allEnabledRawLinks.length} 条失效或异常记录）`}
+        </div>
+      )}
+
+      {!loading && !error && result && totalRemainingLinks > 0 && visibleLinks.length === 0 && (
+        <div className="py-8 text-center text-xs text-gray-500 dark:text-gray-400">
+          {checking ? '自动测活中，当前筛选条件下暂无可用记录...' : '没有符合当前筛选条件的资源'}
         </div>
       )}
 
       {/* Results List */}
       {!loading && visibleLinks.length > 0 && (
-        <div className={`space-y-2 ${compact ? 'max-h-[540px] overflow-y-auto pr-1' : ''}`}>
+        <div className="space-y-2">
           {visibleLinks.map((link, idx) => {
             const tags = extractNoteTags(`${link.note} ${link.source}`);
-            const check = checkMap[link.url];
+            const check = checkMap[link.url.trim()];
             const playableProvider =
-              normalizeCloudToProvider(activeCloud) ||
+              normalizeCloudToProvider(effectiveActiveCloud) ||
               detectNetdiskLinkLocal(link.url)?.provider ||
               null;
             const isQuark = playableProvider === 'quark';
@@ -513,20 +611,14 @@ export const PansouPanel: React.FC<PansouPanelProps> = ({
               ? configuredProviderSet.has(playableProvider)
               : false;
             const badgeCls =
-              CLOUD_TYPE_COLORS[activeCloud] ||
+              CLOUD_TYPE_COLORS[effectiveActiveCloud] ||
               'bg-gray-500/15 text-gray-600 dark:text-gray-300 border-gray-500/30';
             const imgs = Array.isArray(link.images) ? link.images.filter(Boolean) : [];
 
             return (
               <div
                 key={`${link.url}-${idx}`}
-                className={`rounded-xl border p-3 transition-all ${
-                  check && !check.valid
-                    ? 'opacity-50 border-red-500/20 bg-red-500/5'
-                    : check?.valid && check.contentStatus === 'incomplete'
-                      ? 'border-amber-500/35 bg-amber-500/5 hover:border-amber-500/60'
-                      : 'border-gray-200/70 dark:border-gray-800 bg-white/75 dark:bg-gray-900/65 hover:border-brand-500/45'
-                }`}
+                className="rounded-xl border p-3 transition-all border-gray-200/70 dark:border-gray-800 bg-white/75 dark:bg-gray-900/65 hover:border-brand-500/45"
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0 flex-1 space-y-1.5">
@@ -534,7 +626,7 @@ export const PansouPanel: React.FC<PansouPanelProps> = ({
                       <span
                         className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border ${badgeCls}`}
                       >
-                        {CLOUD_TYPE_LABELS[activeCloud] || activeCloud}
+                        {CLOUD_TYPE_LABELS[effectiveActiveCloud] || effectiveActiveCloud}
                       </span>
                       {tags.map((t) => (
                         <span
@@ -566,7 +658,6 @@ export const PansouPanel: React.FC<PansouPanelProps> = ({
                               : '';
                           const detailTip = [
                             check.episodeRange ? `范围: ${check.episodeRange}` : '',
-                            check.missingSummary ? `缺失: ${check.missingSummary}` : '',
                             rawCnt != null && verCnt > 1
                               ? `共 ${rawCnt} 个视频，去重后 ${epCnt ?? 0} 集（${verCnt} 个版本）`
                               : rawCnt != null
@@ -576,44 +667,6 @@ export const PansouPanel: React.FC<PansouPanelProps> = ({
                           ]
                             .filter(Boolean)
                             .join(' | ');
-
-                          if (!check.valid) {
-                            return (
-                              <span
-                                className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium ${
-                                  check.rateLimited
-                                    ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
-                                    : 'bg-red-500/15 text-red-500'
-                                }`}
-                                title={check.reason || '已失效'}
-                              >
-                                <XCircle className="w-3 h-3" />
-                                {check.reason || '已失效'}
-                              </span>
-                            );
-                          }
-
-                          if (check.contentStatus === 'incomplete') {
-                            return (
-                              <>
-                                <span
-                                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/25"
-                                  title={detailTip || check.missingSummary || '内容不全'}
-                                >
-                                  <AlertTriangle className="w-3 h-3" />
-                                  {check.missingSummary || '内容不全'}
-                                </span>
-                                {epSummary && (
-                                  <span
-                                    className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-gray-200/70 dark:bg-gray-800 text-gray-600 dark:text-gray-300"
-                                    title={detailTip}
-                                  >
-                                    {epSummary}
-                                  </span>
-                                )}
-                              </>
-                            );
-                          }
 
                           return (
                             <span

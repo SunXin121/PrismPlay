@@ -14,7 +14,10 @@ import {
   buildSessionPlayRecord,
   buildSimplifiedTitleLookup,
   findEpisodeIndexInList,
+  findSupersededPlayRecords,
+  groupPlayRecords,
   resolveSyncedResumeState,
+  type PlayRecordGroup,
 } from '@/lib/playRecordService';
 import {
   finishTopProgress,
@@ -138,7 +141,9 @@ export interface AppContextValue {
   refreshMpvDetect: () => Promise<void>;
   proxyPort: number;
   playRecords: PlayRecord[];
+  groupedPlayRecords: PlayRecordGroup[];
   refreshPlayRecords: () => Promise<void>;
+  persistPlayRecord: (record: PlayRecord, opts?: { refresh?: boolean }) => Promise<void>;
   favorites: FavoriteItem[];
   favoriteKeys: Set<string>;
   refreshFavorites: () => Promise<void>;
@@ -211,6 +216,9 @@ const AppInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children })
   const [mpvDetect, setMpvDetect] = useState<MpvDetectInfo | null>(null);
   const [proxyPort, setProxyPort] = useState<number>(0);
   const [playRecords, setPlayRecords] = useState<PlayRecord[]>([]);
+  const [simplifiedTitleMap, setSimplifiedTitleMap] = useState<Map<string, string>>(
+    () => new Map()
+  );
   const [favorites, setFavorites] = useState<FavoriteItem[]>([]);
   const [activePlayMeta, setActivePlayMeta] = useState<ActivePlayMetaState | null>(null);
   const [playBackdropUrl, setPlayBackdropUrl] = useState<string>('');
@@ -230,6 +238,8 @@ const AppInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children })
   activePlayMetaRef.current = activePlayMeta;
   const playRecordsRef = useRef(playRecords);
   playRecordsRef.current = playRecords;
+  const simplifiedTitleMapRef = useRef<Map<string, string>>(simplifiedTitleMap);
+  simplifiedTitleMapRef.current = simplifiedTitleMap;
 
   const currentEntry = navState.stack[navState.index] || navState.stack[0];
   const route = currentEntry.route;
@@ -474,6 +484,90 @@ const AppInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children })
     }
   }, []);
 
+  useEffect(() => {
+    if (playRecords.length === 0) return;
+    let cancelled = false;
+    const texts: Array<string | null | undefined> = [];
+    for (const r of playRecords) {
+      if (r.origin !== 'live') {
+        texts.push(r.title, r.searchTitle);
+        if (r.totalEpisodes <= 1) texts.push(r.episodeName);
+      }
+    }
+    void buildSimplifiedTitleLookup(texts).then((lookup) => {
+      if (cancelled || lookup.size === 0) return;
+      setSimplifiedTitleMap((prev) => {
+        let changed = false;
+        for (const [k, v] of lookup) {
+          if (prev.get(k) !== v) {
+            changed = true;
+            break;
+          }
+        }
+        if (!changed) return prev;
+        const next = new Map(prev);
+        for (const [k, v] of lookup) next.set(k, v);
+        return next;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [playRecords]);
+
+  const groupedPlayRecords = useMemo(
+    () => groupPlayRecords(playRecords, simplifiedTitleMap),
+    [playRecords, simplifiedTitleMap]
+  );
+
+  const persistPlayRecord = useCallback(
+    async (record: PlayRecord, opts?: { refresh?: boolean }) => {
+      if (!isTauriRuntime()) return;
+      let lookup: ReadonlyMap<string, string> = simplifiedTitleMapRef.current;
+      const currentList = playRecordsRef.current;
+      if (record.origin !== 'live' && currentList.length > 0) {
+        const fast = findSupersededPlayRecords(record, currentList, lookup);
+        if (
+          fast.supersededIds.length === 0 &&
+          /[\u4e00-\u9fff]/.test(`${record.title}${record.searchTitle}`)
+        ) {
+          const extra = await buildSimplifiedTitleLookup([
+            record.title,
+            record.searchTitle,
+            record.totalEpisodes <= 1 ? record.episodeName : undefined,
+            ...currentList.flatMap((r) =>
+              r.origin !== 'live' ? [r.title, r.searchTitle] : []
+            ),
+          ]);
+          if (extra.size > 0) {
+            const merged = new Map(lookup);
+            for (const [k, v] of extra) merged.set(k, v);
+            lookup = merged;
+            simplifiedTitleMapRef.current = merged;
+          }
+        }
+      }
+      const { mergedRecord, supersededIds } = findSupersededPlayRecords(
+        record,
+        currentList,
+        lookup
+      );
+      await api.savePlayRecord(mergedRecord);
+      if (supersededIds.length > 0) {
+        await api.deletePlayRecords(supersededIds).catch(() => {});
+      }
+      const supersededSet = new Set(supersededIds);
+      const remaining = playRecordsRef.current.filter(
+        (r) => r.id !== mergedRecord.id && !supersededSet.has(r.id)
+      );
+      playRecordsRef.current = [mergedRecord, ...remaining];
+      if (opts?.refresh) {
+        await refreshPlayRecords();
+      }
+    },
+    [refreshPlayRecords]
+  );
+
   const refreshFavorites = useCallback(async () => {
     if (!isTauriRuntime()) return;
     try {
@@ -572,23 +666,10 @@ const AppInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children })
         existingRecord: existingRec,
       });
 
-      api
-        .savePlayRecord(record)
-        .then(() => {
-          const list = playRecordsRef.current;
-          const idx = list.findIndex((r) => r.id === record.id);
-          if (idx >= 0) {
-            const next = list.slice();
-            next[idx] = { ...list[idx], ...record };
-            playRecordsRef.current = next;
-          } else {
-            playRecordsRef.current = [record, ...list];
-          }
-        })
-        .catch(() => {});
+      void persistPlayRecord(record).catch(() => {});
     }, 12000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [persistPlayRecord]);
 
   const syncSettingsState = useCallback((next: AppSettings) => {
     setSettings(mergeWithDefaultSettings(next));
@@ -841,7 +922,7 @@ const AppInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children })
           showToast(`「${item.title}」暂无可播放剧集`, 'info');
           return;
         }
-        openUnifiedAndPlay(session, {
+        const baseMeta: PlayContextMeta = {
           title: session.title || item.title,
           poster: session.poster || item.poster,
           year: session.year || item.year,
@@ -852,14 +933,16 @@ const AppInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children })
           sourceKey: session.sourceKey,
           searchTitle: item.title,
           autoStart: true,
-        });
+        };
+        const enrichedMeta = await enrichNetdiskMetaWithSimplifiedSync(session, baseMeta);
+        openUnifiedAndPlay(session, enrichedMeta ?? baseMeta);
       } catch (e) {
         showToast(getErrorMessage(e, `获取「${item.title}」详情失败`), 'error');
       } finally {
         finishTopProgress();
       }
     },
-    [openUnifiedAndPlay, showToast]
+    [enrichNetdiskMetaWithSimplifiedSync, openUnifiedAndPlay, showToast]
   );
 
   const openDuanjuAndPlay = useCallback(
@@ -925,7 +1008,7 @@ const AppInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children })
         autoStart: params.meta?.autoStart ?? true,
       });
     },
-    [openUnifiedAndPlay, showToast]
+    [enrichNetdiskMetaWithSimplifiedSync, openUnifiedAndPlay, showToast]
   );
 
   const openQuarkAndPlay = useCallback(
@@ -1254,7 +1337,9 @@ const AppInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children })
       refreshMpvDetect,
       proxyPort,
       playRecords,
+      groupedPlayRecords,
       refreshPlayRecords,
+      persistPlayRecord,
       favorites,
       favoriteKeys,
       refreshFavorites,
@@ -1312,7 +1397,9 @@ const AppInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children })
       refreshMpvDetect,
       proxyPort,
       playRecords,
+      groupedPlayRecords,
       refreshPlayRecords,
+      persistPlayRecord,
       favorites,
       favoriteKeys,
       refreshFavorites,

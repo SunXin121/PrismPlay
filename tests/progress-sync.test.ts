@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  arePlayRecordsSameMedia,
   buildSessionPlayRecord,
   buildSimplifiedTitleLookup,
   findMatchingPlayRecord,
+  findSupersededPlayRecords,
+  groupPlayRecords,
   normalizeProgressTitle,
   resolveSyncedResumeState,
   sanitizeResumePosition,
@@ -486,5 +489,158 @@ describe('cross-link and cross-source playback progress sync', () => {
     assert.equal(parsed['1'].positionSec, 600);
     assert.equal(parsed['1'].season, 2);
     assert.equal(parsed['1'].episode, 2);
+  });
+
+  it('groups cross-source watch history entries for the same show into one unified item with synced progress', async () => {
+    const quarkRec = makeRecord({
+      id: 'qk_jifeng_old',
+      title: '疾风劲草',
+      searchTitle: '疾风劲草',
+      shareUrl: 'https://pan.quark.cn/s/jifeng111',
+      source: 'netdisk:quark',
+      sourceName: '夸克网盘',
+      poster: '/jifeng-poster.jpg',
+      tmdbId: 88888,
+      mediaType: 'tv',
+      year: '2026',
+      episodeIndex: 1,
+      episodeName: '02',
+      totalEpisodes: 8,
+      positionSec: 474,
+      durationSec: 2518,
+      updatedAt: 1_700_000_000,
+      newEpisodes: 1,
+    });
+    const baiduRec = makeRecord({
+      id: 'nd_baidu_jifeng_new',
+      title: '疾风劲草',
+      searchTitle: '疾风劲草',
+      shareUrl: 'https://pan.baidu.com/s/1jifeng222',
+      source: 'netdisk:baidu',
+      sourceName: '百度网盘',
+      poster: '',
+      tmdbId: null,
+      mediaType: 'tv',
+      year: '',
+      episodeIndex: 1,
+      episodeName: 'S01E02 · S01E02 4KHQHDR60FPS-GyWEB.mp4',
+      totalEpisodes: 8,
+      positionSec: 503,
+      durationSec: 2518,
+      updatedAt: 1_700_003_300,
+      newEpisodes: 0,
+    });
+    const otherShow = makeRecord({
+      id: 'qk_other',
+      title: '庆余年 第二季',
+      searchTitle: '庆余年 第二季',
+      shareUrl: 'https://pan.quark.cn/s/other333',
+      tmdbId: 99999,
+      mediaType: 'tv',
+      episodeIndex: 0,
+      episodeName: 'S02E01.mkv',
+      totalEpisodes: 36,
+      positionSec: 600,
+      updatedAt: 1_700_002_000,
+    });
+
+    assert.equal(arePlayRecordsSameMedia(baiduRec, quarkRec), true);
+    assert.equal(arePlayRecordsSameMedia(baiduRec, otherShow), false);
+
+    const groups = groupPlayRecords([quarkRec, baiduRec, otherShow]);
+    assert.equal(groups.length, 2);
+    assert.equal(groups[0].record.id, 'nd_baidu_jifeng_new');
+    assert.equal(groups[0].record.sourceName, '百度网盘');
+    assert.equal(groups[0].record.positionSec, 503);
+    assert.equal(groups[0].record.poster, '/jifeng-poster.jpg');
+    assert.equal(groups[0].record.tmdbId, 88888);
+    assert.equal(groups[0].record.newEpisodes, 1);
+    assert.deepEqual(groups[0].memberIds.sort(), ['nd_baidu_jifeng_new', 'qk_jifeng_old']);
+    assert.equal(groups[1].record.id, 'qk_other');
+
+    // Accidental 2s open on another source must never override meaningful progress in group or persistence
+    const accidentalOpen = makeRecord({
+      id: 'nd_uc_accidental',
+      title: '疾风劲草',
+      searchTitle: '疾风劲草',
+      shareUrl: 'https://drive.uc.cn/s/jifeng444',
+      source: 'netdisk:uc',
+      sourceName: 'UC网盘',
+      tmdbId: null,
+      mediaType: 'tv',
+      year: '',
+      episodeIndex: 0,
+      episodeName: '01',
+      totalEpisodes: 8,
+      positionSec: 2,
+      durationSec: 0,
+      episodeProgressJson: '{}',
+      updatedAt: 1_700_009_000,
+    });
+    const protectedGroups = groupPlayRecords([accidentalOpen, baiduRec, quarkRec]);
+    assert.equal(protectedGroups.length, 1);
+    assert.equal(protectedGroups[0].record.id, 'nd_baidu_jifeng_new');
+    assert.equal(protectedGroups[0].record.positionSec, 503);
+    assert.equal(protectedGroups[0].memberIds.length, 3);
+
+    const noClobber = findSupersededPlayRecords(accidentalOpen, [baiduRec, quarkRec]);
+    assert.deepEqual(noClobber.supersededIds, []);
+
+    const consolidated = findSupersededPlayRecords(baiduRec, [quarkRec, otherShow]);
+    assert.deepEqual(consolidated.supersededIds, ['qk_jifeng_old']);
+    assert.equal(consolidated.mergedRecord.poster, '/jifeng-poster.jpg');
+    assert.equal(consolidated.mergedRecord.tmdbId, 88888);
+
+    // Traditional <-> Simplified cross-source grouping via OpenCC lookup
+    const trad = makeRecord({
+      id: 'cms+1',
+      title: '疾風勁草',
+      searchTitle: '疾風勁草',
+      shareUrl: 'https://cms.example.com/play/1',
+      tmdbId: null,
+      mediaType: 'tv',
+      year: '',
+      episodeIndex: 0,
+      episodeName: '第1集',
+      totalEpisodes: 8,
+      positionSec: 300,
+      updatedAt: 1_699_999_000,
+    });
+    const lookup = await buildSimplifiedTitleLookup([trad.title, baiduRec.title]);
+    const crossScript = groupPlayRecords([trad, baiduRec], lookup);
+    assert.equal(crossScript.length, 1);
+    assert.equal(crossScript[0].memberIds.length, 2);
+
+    // Live channels and distinct seasons/TMDB IDs are never merged together
+    const liveA = makeRecord({
+      id: 'live_a',
+      title: 'CCTV-1',
+      shareUrl: 'http://live.example.com/1.m3u8',
+      origin: 'live',
+      updatedAt: 100,
+    });
+    const liveB = makeRecord({
+      id: 'live_b',
+      title: 'CCTV-1',
+      shareUrl: 'http://live.example.com/2.m3u8',
+      origin: 'live',
+      updatedAt: 200,
+    });
+    const diffTmdb = makeRecord({
+      id: 'qk_diff_tmdb',
+      title: '沙丘',
+      shareUrl: 'https://pan.quark.cn/s/dune2021',
+      tmdbId: 438631,
+      updatedAt: 300,
+    });
+    const diffTmdb2 = makeRecord({
+      id: 'qk_diff_tmdb2',
+      title: '沙丘',
+      shareUrl: 'https://pan.quark.cn/s/dune1984',
+      tmdbId: 841,
+      updatedAt: 400,
+    });
+    assert.equal(groupPlayRecords([liveA, liveB]).length, 2);
+    assert.equal(groupPlayRecords([diffTmdb, diffTmdb2]).length, 2);
   });
 });

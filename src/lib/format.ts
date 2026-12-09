@@ -138,6 +138,168 @@ export function normalizeCloudToProvider(raw?: string | null): PlayableNetdiskPr
   return null;
 }
 
+export const PROVIDER_TO_PANSOU_CLOUD: Record<PlayableNetdiskProvider, string> = {
+  quark: 'quark',
+  uc: 'uc',
+  baidu: 'baidu',
+  tianyi: 'tianyi',
+  pan123: '123',
+  cmcc: 'mobile',
+  pan115: '115',
+};
+
+export interface NetdiskEnabledInput {
+  quark?: { enabled?: boolean };
+  netdisk?: {
+    uc?: { enabled?: boolean };
+    baidu?: { enabled?: boolean };
+    tianyi?: { enabled?: boolean };
+    pan123?: { enabled?: boolean };
+    cmcc?: { enabled?: boolean };
+    pan115?: { enabled?: boolean };
+  };
+}
+
+export function getEnabledNetdiskProviders(settings: NetdiskEnabledInput): PlayableNetdiskProvider[] {
+  const out: PlayableNetdiskProvider[] = [];
+  if (settings.quark?.enabled) out.push('quark');
+  if (settings.netdisk?.uc?.enabled) out.push('uc');
+  if (settings.netdisk?.baidu?.enabled) out.push('baidu');
+  if (settings.netdisk?.tianyi?.enabled) out.push('tianyi');
+  if (settings.netdisk?.pan123?.enabled) out.push('pan123');
+  if (settings.netdisk?.cmcc?.enabled) out.push('cmcc');
+  if (settings.netdisk?.pan115?.enabled) out.push('pan115');
+  return out;
+}
+
+export function getEnabledPansouCloudTypes(settings: NetdiskEnabledInput): string[] {
+  return getEnabledNetdiskProviders(settings).map((p) => PROVIDER_TO_PANSOU_CLOUD[p]);
+}
+
+export function isPancheckResultHealthy(st?: {
+  valid: boolean;
+  rateLimited?: boolean;
+  contentStatus?: string;
+} | null): boolean {
+  if (!st) return false;
+  return (
+    st.valid &&
+    !st.rateLimited &&
+    st.contentStatus !== 'incomplete' &&
+    st.contentStatus !== 'empty'
+  );
+}
+
+export const CHECKABLE_PANSOU_CLOUDS = new Set([
+  'quark',
+  'uc',
+  'baidu',
+  'aliyun',
+  'tianyi',
+  'mobile',
+  'cmcc',
+  '139',
+  '115',
+  'pan115',
+  '123',
+  'pan123',
+  'xunlei',
+  'http',
+]);
+
+export interface PancheckQueueLinkLike {
+  url: string;
+  password?: string;
+  note?: string;
+}
+
+export interface PancheckQueueInput {
+  url: string;
+  password: string;
+  cloudType: string;
+  note: string | null;
+}
+
+/**
+ * Build a deduplicated, round-robin interleaved pancheck batch across all
+ * ordered cloud buckets so every enabled netdisk receives timely liveness
+ * verification without hammering a single provider consecutively.
+ */
+export function buildPancheckBatchInputs(
+  mergedByType: Record<string, PancheckQueueLinkLike[]>,
+  orderedCloudKeys: string[],
+  options?: { maxPerCloud?: number; maxTotal?: number }
+): PancheckQueueInput[] {
+  const maxPerCloud = options?.maxPerCloud ?? 100;
+  const maxTotal = options?.maxTotal ?? 300;
+  if (maxPerCloud <= 0 || maxTotal <= 0) return [];
+
+  const buckets: Array<{ cloudType: string; items: PancheckQueueLinkLike[] }> = [];
+  for (const cloudKey of orderedCloudKeys) {
+    if (!CHECKABLE_PANSOU_CLOUDS.has(cloudKey.toLowerCase())) continue;
+    const rawList = mergedByType[cloudKey] || [];
+    const seenInCloud = new Set<string>();
+    const deduped: PancheckQueueLinkLike[] = [];
+    for (const item of rawList) {
+      const cleanUrl = (item.url || '').trim();
+      if (!cleanUrl || seenInCloud.has(cleanUrl)) continue;
+      seenInCloud.add(cleanUrl);
+      deduped.push({ ...item, url: cleanUrl });
+      if (deduped.length >= maxPerCloud) break;
+    }
+    if (deduped.length > 0) {
+      buckets.push({
+        cloudType: normalizeCloudToProvider(cloudKey) || cloudKey,
+        items: deduped,
+      });
+    }
+  }
+
+  const out: PancheckQueueInput[] = [];
+  const seenGlobal = new Set<string>();
+  let round = 0;
+  while (out.length < maxTotal) {
+    let addedInRound = false;
+    for (const bucket of buckets) {
+      if (round >= bucket.items.length) continue;
+      addedInRound = true;
+      const item = bucket.items[round];
+      if (seenGlobal.has(item.url)) continue;
+      seenGlobal.add(item.url);
+      out.push({
+        url: item.url,
+        password: item.password || '',
+        cloudType: bucket.cloudType,
+        note: item.note || null,
+      });
+      if (out.length >= maxTotal) break;
+    }
+    if (!addedInRound) break;
+    round += 1;
+  }
+  return out;
+}
+
+export function filterHealthyPansouLinks<T extends { url: string }>(
+  list: T[],
+  checkMap: Record<
+    string,
+    { valid: boolean; rateLimited?: boolean; contentStatus?: string } | undefined
+  >
+): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const item of list) {
+    const cleanUrl = (item.url || '').trim();
+    if (!cleanUrl || seen.has(cleanUrl)) continue;
+    seen.add(cleanUrl);
+    if (isPancheckResultHealthy(checkMap[cleanUrl])) {
+      out.push(item);
+    }
+  }
+  return out;
+}
+
 export function detectNetdiskLinkLocal(
   text: string
 ): { provider: PlayableNetdiskProvider; displayName: string; url: string; passcode: string } | null {

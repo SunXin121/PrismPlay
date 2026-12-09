@@ -45,7 +45,7 @@ export const DuanjuPlayPage: React.FC<DuanjuPlayPageProps> = ({
     favoriteKeys,
     toggleFavorite,
     playRecords,
-    refreshPlayRecords,
+    persistPlayRecord,
     putUnifiedSession,
     openUnifiedAndPlay,
     goBack,
@@ -97,11 +97,8 @@ export const DuanjuPlayPage: React.FC<DuanjuPlayPageProps> = ({
       meta: { poster: sess.poster || initialPoster },
       existingRecord: existing,
     });
-    void api
-      .savePlayRecord(rec)
-      .then(() => refreshPlayRecords())
-      .catch(() => {});
-  }, [initialPoster, refreshPlayRecords]);
+    void persistPlayRecord(rec, { refresh: true }).catch(() => {});
+  }, [initialPoster, persistPlayRecord]);
 
   useImmersivePlayer({
     immersive: true,
@@ -188,21 +185,19 @@ export const DuanjuPlayPage: React.FC<DuanjuPlayPageProps> = ({
 
         // Persist as isDuanju = true play record preserving existing episode progress map
         const existing = playRecordsRef.current.find((r) => r.id === session.id);
-        void api
-          .savePlayRecord(
-            buildSessionPlayRecord({
-              session: { ...session, isDuanju: true },
-              episodeIndex: idx,
-              positionSec: 0,
-              durationSec: 0,
-              lineId: activeLineId,
-              quality: res.activeQuality || '直链',
-              meta: { poster: session.poster || poster },
-              existingRecord: existing,
-            })
-          )
-          .then(() => refreshPlayRecords())
-          .catch(() => {});
+        void persistPlayRecord(
+          buildSessionPlayRecord({
+            session: { ...session, isDuanju: true },
+            episodeIndex: idx,
+            positionSec: 0,
+            durationSec: 0,
+            lineId: activeLineId,
+            quality: res.activeQuality || '直链',
+            meta: { poster: session.poster || poster },
+            existingRecord: existing,
+          }),
+          { refresh: true }
+        ).catch(() => {});
       } catch (e) {
         const msg = getErrorMessage(e, '短剧起播失败');
         setLaunchError(msg);
@@ -211,7 +206,7 @@ export const DuanjuPlayPage: React.FC<DuanjuPlayPageProps> = ({
         setLaunching(false);
       }
     },
-    [activeLineId, flushCurrentProgress, poster, refreshPlayRecords, session, showToast]
+    [activeLineId, flushCurrentProgress, persistPlayRecord, poster, session, showToast]
   );
 
   useEffect(() => {

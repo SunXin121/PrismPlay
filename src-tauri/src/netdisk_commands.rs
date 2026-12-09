@@ -169,11 +169,10 @@ pub async fn netdisk_run_lru_cleanup(
     provider: String,
 ) -> AppResult<usize> {
     let settings = state.db.load_settings()?;
-    match provider.as_str() {
-        "quark" => state.quark.run_lru_cleanup(&settings.quark, None).await,
-        "uc" => state.netdisk.run_uc_lru_cleanup(&settings.netdisk, None).await,
-        _ => Ok(0),
-    }
+    state
+        .netdisk
+        .run_lru_cleanup(&settings, &provider, None, true)
+        .await
 }
 
 // ─── Pancheck 10-Provider Async Liveness Checker (T4.9) ──────────────────────
