@@ -1,81 +1,21 @@
-import { looksLikeQuarkLink } from '@/lib/format';
+import { detectNetdiskLinkLocal, looksLikeQuarkLink } from '@/lib/format';
 import type {
   MediaEpisodeItem,
   MediaHttpHeaders,
   MediaPlayLine,
   MediaProxyMode,
   PlayContextMeta,
-  QuarkSessionInfo,
   QuarkSubtitleFile,
   UnifiedPlaySession,
 } from '@/types';
 
-export function quarkSessionToUnified(
-  info: QuarkSessionInfo,
-  meta?: PlayContextMeta
-): UnifiedPlaySession {
-  const episodes: MediaEpisodeItem[] = info.files.map((f) => ({
-    id: f.fid,
-    name: f.name,
-    displayTitle: f.displayTitle,
-    url: null,
-    size: f.size,
-    season: f.season ?? null,
-    episode: f.episode ?? null,
-    isOva: f.isOva,
-    qualityTags: f.qualityTags,
-    headers: null,
-    proxyMode: 'quark',
-    needResolve: true,
-    rawFid: f.fid,
-    folderPath: f.folderPath,
-  }));
-
-  return {
-    id: info.id,
-    sourceKind: 'netdisk:quark',
-    sourceKey: 'quark',
-    sourceName: '夸克网盘',
-    origin: 'vod',
-    title: meta?.title || info.title,
-    poster: meta?.poster || '',
-    backdrop: meta?.backdrop || '',
-    year: meta?.year || '',
-    overview: meta?.overview || '',
-    tmdbId: meta?.tmdbId ?? null,
-    mediaType: meta?.mediaType ?? null,
-    voteAverage: meta?.voteAverage || 0,
-    searchTitle: meta?.searchTitle || meta?.title || info.title,
-    vodRemarks: '',
-    isAnime: false,
-    isDuanju: false,
-    shareUrl: info.shareUrl,
-    passcode: info.passcode,
-    shareId: info.shareId,
-    activeLineId: 'default',
-    lines: [
-      {
-        id: 'default',
-        name: '夸克原画',
-        sourceKey: 'quark',
-        episodes,
-        headers: null,
-        remarks: '',
-      },
-    ],
-    subtitles: info.subtitles.map((s) => ({
-      id: s.fid,
-      name: s.name,
-      urlOrPath: '',
-      isLocal: false,
-      size: s.size,
-      matchedEpisodeId: s.matchedVideoFid ?? null,
-      shareFid: s.fid,
-    })),
-    headers: null,
-    proxyMode: 'quark',
-  };
-}
+export type InputPlayKind =
+  | 'quark'
+  | 'netdisk'
+  | 'direct_m3u8'
+  | 'direct_url'
+  | 'local'
+  | 'unknown';
 
 export function unifiedSubtitlesToQuarkSubtitles(
   session: UnifiedPlaySession
@@ -134,8 +74,7 @@ export function buildDirectPlaySession(params: {
   const isHttp = /^https?:\/\//i.test(cleanUrl);
   const isM3u8 = /\.m3u8?(\?|$|#)/i.test(cleanUrl);
   const isLive = Boolean(params.isLive);
-  const sourceKind =
-    params.sourceKind || (isLive ? 'live' : isHttp ? 'direct' : 'local');
+  const sourceKind = params.sourceKind || (isLive ? 'live' : isHttp ? 'direct' : 'local');
   const sourceName =
     params.sourceName ||
     (isLive ? '直播流' : !isHttp ? '本地文件' : isM3u8 ? 'HLS / M3U8' : '直链视频');
@@ -232,6 +171,29 @@ export function getActiveEpisodes(
   return getActiveLine(session, lineId)?.episodes || [];
 }
 
+/** Convert a flat key-value HTTP headers record (from Script or TVBox resolvers) into `MediaHttpHeaders`. */
+export function rawHeadersToMediaHeaders(
+  raw?: Record<string, string> | null
+): MediaHttpHeaders | null {
+  if (!raw) return null;
+  const extra: Record<string, string> = {};
+  const out: MediaHttpHeaders = { extra };
+  let hasAny = false;
+  for (const [k, v] of Object.entries(raw)) {
+    const key = k.trim();
+    const val = (v ?? '').trim();
+    if (!key || !val) continue;
+    const lk = key.toLowerCase();
+    if (lk === 'user-agent') out.userAgent = val;
+    else if (lk === 'referer') out.referer = val;
+    else if (lk === 'origin') out.origin = val;
+    else if (lk === 'cookie') out.cookie = val;
+    else extra[key] = val;
+    hasAny = true;
+  }
+  return hasAny ? out : null;
+}
+
 export function mergeHeaders(
   ...items: Array<MediaHttpHeaders | null | undefined>
 ): MediaHttpHeaders | undefined {
@@ -267,11 +229,12 @@ export function mergeHeaders(
   return hasAny ? out : undefined;
 }
 
-export function detectInputPlayKind(
-  raw: string
-): 'quark' | 'direct_m3u8' | 'direct_url' | 'local' | 'unknown' {
+/** Classify user input across all 7 netdisk share providers, HLS/direct media URLs, and local paths. */
+export function detectInputPlayKind(raw: string): InputPlayKind {
   const t = raw.trim();
   if (!t) return 'unknown';
+  const nd = detectNetdiskLinkLocal(t);
+  if (nd) return nd.provider === 'quark' ? 'quark' : 'netdisk';
   if (looksLikeQuarkLink(t)) return 'quark';
   if (/^(?:https?|rtmp|rtsp):\/\//i.test(t)) {
     return /\.m3u8?(\?|$|#)/i.test(t) ? 'direct_m3u8' : 'direct_url';
@@ -287,6 +250,18 @@ export function getSourceBadgeLabel(sourceKind?: string, sourceName?: string): s
   switch (sourceKind) {
     case 'netdisk:quark':
       return '夸克网盘';
+    case 'netdisk:uc':
+      return 'UC网盘';
+    case 'netdisk:baidu':
+      return '百度网盘';
+    case 'netdisk:tianyi':
+      return '天翼云盘';
+    case 'netdisk:123':
+      return '123云盘';
+    case 'netdisk:mobile':
+      return '移动云盘';
+    case 'netdisk:115':
+      return '115网盘';
     case 'cms':
       return 'CMS 源';
     case 'script':
@@ -307,5 +282,7 @@ export function getSourceBadgeLabel(sourceKind?: string, sourceName?: string): s
 }
 
 export function isQuarkSession(session: UnifiedPlaySession | null | undefined): boolean {
-  return Boolean(session && (session.sourceKind === 'netdisk:quark' || session.sourceKind === 'quark'));
+  return Boolean(
+    session && (session.sourceKind === 'netdisk:quark' || session.sourceKind === 'quark')
+  );
 }

@@ -32,17 +32,17 @@ import { VideoCard } from '@/components/VideoCard';
 import { VirtualScrollableGrid } from '@/components/VirtualScrollableGrid';
 import {
   api,
-  buildLocalProxyImageUrl,
   getErrorMessage,
   isTauriRuntime,
 } from '@/lib/api';
-import {
-  detectNetdiskLinkLocal,
-  extractQuarkLinkParts,
-  looksLikeQuarkLink,
-} from '@/lib/format';
+import { detectNetdiskLinkLocal } from '@/lib/format';
 import { getRouteSnapshotKey } from '@/lib/router';
 import { subscribeTauriEvent } from '@/lib/tauri';
+import {
+  buildCmsFallbackPosterUrl,
+  cmsItemToFavoriteInput,
+  getCmsFavoriteKey,
+} from '@/lib/vodMapper';
 import {
   expandChineseVariants,
   normalizeMediaTitle,
@@ -125,7 +125,6 @@ export const SearchPage: React.FC<SearchPageProps> = ({
     replaceRoute,
     favoriteKeys,
     toggleFavorite,
-    openQuarkAndPlay,
     openNetdiskAndPlay,
     openDirectUrlAndPlay,
     openSourceItemAndPlay,
@@ -503,17 +502,6 @@ export const SearchPage: React.FC<SearchPageProps> = ({
       return;
     }
 
-    if (looksLikeQuarkLink(raw)) {
-      setDirectPlaying(true);
-      try {
-        const { url, passcode } = extractQuarkLinkParts(raw);
-        await openQuarkAndPlay(url, passcode, { autoStart: true });
-      } finally {
-        setDirectPlaying(false);
-      }
-      return;
-    }
-
     const kind = detectInputPlayKind(raw);
     if (kind === 'direct_m3u8' || kind === 'direct_url' || kind === 'local') {
       openDirectUrlAndPlay({ url: raw, proxyMode: 'auto' });
@@ -673,11 +661,8 @@ export const SearchPage: React.FC<SearchPageProps> = ({
     if (aggregatedMode) {
       return aggregatedGroups.map((grp) => {
         const primary = grp.items[0];
-        const favKey = `${primary.source}+${primary.id}`;
-        const fallback =
-          grp.poster && proxyPort && !grp.poster.startsWith('http://127.0.0.1:')
-            ? buildLocalProxyImageUrl(grp.poster, proxyPort, primary.source)
-            : undefined;
+        const favKey = getCmsFavoriteKey(primary);
+        const fallback = buildCmsFallbackPosterUrl(grp.poster, proxyPort, primary.source);
         return (
           <VideoCard
             key={grp.groupKey}
@@ -694,20 +679,17 @@ export const SearchPage: React.FC<SearchPageProps> = ({
             }
             isFavorited={favoriteKeys.has(favKey)}
             onToggleFavorite={() =>
-              void toggleFavorite({
-                key: favKey,
-                itemType: primary.sourceKind || 'cms',
-                title: grp.title,
-                poster: grp.poster,
-                year: grp.year,
-                voteAverage: grp.rating,
-                totalEpisodes: grp.maxEpisodes || 1,
-                source: primary.sourceKind || 'cms',
-                sourceName: primary.sourceName,
-                origin: 'vod',
-                searchTitle: grp.title,
-                vodRemarks: grp.vodRemarks,
-              })
+              void toggleFavorite(
+                cmsItemToFavoriteInput(primary, {
+                  title: grp.title,
+                  poster: grp.poster,
+                  year: grp.year,
+                  voteAverage: grp.rating,
+                  totalEpisodes: grp.maxEpisodes || 1,
+                  searchTitle: grp.title,
+                  vodRemarks: grp.vodRemarks,
+                })
+              )
             }
             onClick={() => {
               if (grp.items.length === 1) {
@@ -741,11 +723,8 @@ export const SearchPage: React.FC<SearchPageProps> = ({
     }
 
     return filteredIndividual.map((item) => {
-      const favKey = `${item.source}+${item.id}`;
-      const fallback =
-        item.poster && proxyPort && !item.poster.startsWith('http://127.0.0.1:')
-          ? buildLocalProxyImageUrl(item.poster, proxyPort, item.source)
-          : undefined;
+      const favKey = getCmsFavoriteKey(item);
+      const fallback = buildCmsFallbackPosterUrl(item.poster, proxyPort, item.source);
       return (
         <VideoCard
           key={favKey}
@@ -760,22 +739,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({
             (item.episodeCount > 1 ? `${item.episodeCount}集` : item.typeName)
           }
           isFavorited={favoriteKeys.has(favKey)}
-          onToggleFavorite={() =>
-            void toggleFavorite({
-              key: favKey,
-              itemType: item.sourceKind || 'cms',
-              title: item.title,
-              poster: item.poster,
-              year: item.year,
-              voteAverage: item.rating || 0,
-              totalEpisodes: item.episodeCount || 1,
-              source: item.sourceKind || 'cms',
-              sourceName: item.sourceName,
-              origin: 'vod',
-              searchTitle: item.title,
-              vodRemarks: item.vodRemarks,
-            })
-          }
+          onToggleFavorite={() => void toggleFavorite(cmsItemToFavoriteInput(item))}
           onClick={() => void openSourceItemAndPlay(item)}
         />
       );
@@ -881,11 +845,13 @@ export const SearchPage: React.FC<SearchPageProps> = ({
             <span>
               {detectedKind === 'quark'
                 ? '检测到夸克分享链接，点击「直连播放」即可观看'
-                : detectedKind === 'direct_m3u8'
-                  ? '检测到 M3U8 链接，按回车即可播放'
-                  : detectedKind === 'local'
-                    ? '检测到本地视频路径，按回车即可播放'
-                    : '检测到视频直链，按回车即可播放'}
+                : detectedKind === 'netdisk'
+                  ? `检测到${detectNetdiskLinkLocal(input)?.displayName || '网盘'}分享链接，点击「直连播放」即可观看`
+                  : detectedKind === 'direct_m3u8'
+                    ? '检测到 M3U8 链接，按回车即可播放'
+                    : detectedKind === 'local'
+                      ? '检测到本地视频路径，按回车即可播放'
+                      : '检测到视频直链，按回车即可播放'}
             </span>
           </div>
         )}

@@ -51,20 +51,6 @@ export interface NetdiskQualityItem {
 /** Alias retained for Quark playback API signatures. */
 export type QuarkPlayUrlItem = NetdiskQualityItem;
 
-export interface QuarkShareFile {
-  fid: string;
-  name: string;
-  displayTitle: string;
-  size: number;
-  shareFidToken?: string | null;
-  pdirFid: string;
-  folderPath: string;
-  season?: number | null;
-  episode?: number | null;
-  isOva: boolean;
-  qualityTags: string[];
-}
-
 export interface QuarkSubtitleFile {
   fid: string;
   name: string;
@@ -73,16 +59,6 @@ export interface QuarkSubtitleFile {
   pdirFid: string;
   folderPath: string;
   matchedVideoFid?: string | null;
-}
-
-export interface QuarkSessionInfo {
-  id: string;
-  title: string;
-  shareUrl: string;
-  passcode: string;
-  shareId: string;
-  files: QuarkShareFile[];
-  subtitles: QuarkSubtitleFile[];
 }
 
 export interface QuarkTransferResult {

@@ -38,29 +38,24 @@ import {
   getErrorMessage,
   isTauriRuntime,
 } from '@/lib/api';
-import {
-  buildMatchFileNames,
-  cleanMediaTitle,
-  pickBestDanmakuAnime,
-  pickBestDanmakuEpisode,
-} from '@/lib/danmakuMatch';
+import { autoMatchAndLoadDanmaku } from '@/lib/danmakuService';
+import { resolveEpisodePlayTarget } from '@/lib/episodeResolver';
 import { parseEpisodeProgressMap } from '@/lib/episodeUtils';
-import { subscribeTauriEvent } from '@/lib/tauri';
 import {
   extractYear,
   formatBytes,
   formatSpeed,
   stripDanmakuSource,
 } from '@/lib/format';
+import { buildSessionPlayRecord } from '@/lib/playRecordService';
 import {
   getActiveEpisodes,
   getActiveLine,
   getSourceBadgeLabel,
   isQuarkSession,
-  mergeHeaders,
-  quarkSessionToUnified,
   unifiedSubtitlesToQuarkSubtitles,
 } from '@/lib/session';
+import { subscribeTauriEvent } from '@/lib/tauri';
 import { useApp, useMpvState, useProxyStats } from '@/store/appStore';
 import type {
   DanmakuHeatmapData,
@@ -111,11 +106,9 @@ export const PlayPage: React.FC<PlayPageProps> = ({
     navigate,
     sidebarCollapsed,
     quickPlayOpen,
-    sessionCache,
-    putSessionCache,
-    unifiedSessionCache,
+    getUnifiedSession,
     putUnifiedSession,
-    danmakuCache,
+    getDanmakuCache,
     putDanmakuCache,
     favoriteKeys,
     toggleFavorite,
@@ -132,10 +125,8 @@ export const PlayPage: React.FC<PlayPageProps> = ({
 
   const seedSession = useMemo<UnifiedPlaySession | null>(() => {
     if (initialSession && initialSession.id === sessionId) return initialSession;
-    if (unifiedSessionCache[sessionId]) return unifiedSessionCache[sessionId];
-    if (sessionCache[sessionId]) return quarkSessionToUnified(sessionCache[sessionId], initialMeta);
-    return null;
-  }, [initialSession, unifiedSessionCache, sessionCache, sessionId, initialMeta]);
+    return getUnifiedSession(sessionId) ?? null;
+  }, [initialSession, getUnifiedSession, sessionId]);
 
   const [session, setSession] = useState<UnifiedPlaySession | null>(seedSession);
   const [loadingSession, setLoadingSession] = useState(!seedSession);
@@ -218,9 +209,8 @@ export const PlayPage: React.FC<PlayPageProps> = ({
   activeQualityRef.current = activeQuality;
   const mpvStateRef = useRef(mpvState);
   mpvStateRef.current = mpvState;
-  const danmakuCacheRef = useRef(danmakuCache);
-  danmakuCacheRef.current = danmakuCache;
   const danmakuMatchSeqRef = useRef(0);
+  const [danmakuVersion, setDanmakuVersion] = useState(0);
   const lastMpvErrorRef = useRef<string | null>(null);
   const launchingRef = useRef(launching);
   launchingRef.current = launching;
@@ -231,11 +221,16 @@ export const PlayPage: React.FC<PlayPageProps> = ({
   const wasImmersiveRef = useRef(false);
 
   const danmakuKey = `${sessionId}:${activeLineId}:${episodeIndex}`;
-  const danmakuInfo = danmakuCache[danmakuKey] || null;
+  const danmakuInfo = useMemo(
+    () => getDanmakuCache(danmakuKey),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [danmakuKey, danmakuVersion, getDanmakuCache]
+  );
 
   const handleDanmakuLoaded = useCallback(
     (info: DanmakuLoadedInfo) => {
       putDanmakuCache(`${sessionId}:${activeLineIdRef.current}:${episodeIndexRef.current}`, info);
+      setDanmakuVersion((v) => v + 1);
       setDanmakuStatus('loaded');
       setDanmakuNote('');
     },
@@ -253,19 +248,12 @@ export const PlayPage: React.FC<PlayPageProps> = ({
       setLoadingSession(false);
       return;
     }
-    if (unifiedSessionCache[sessionId]) {
-      const cached = unifiedSessionCache[sessionId];
+    const cached = getUnifiedSession(sessionId);
+    if (cached) {
       setSession(cached);
       setActiveLineId((prev) =>
         cached.lines.some((l) => l.id === prev) ? prev : cached.activeLineId
       );
-      setLoadingSession(false);
-      return;
-    }
-    if (sessionCache[sessionId]) {
-      const converted = quarkSessionToUnified(sessionCache[sessionId], initialMeta);
-      putUnifiedSession(converted);
-      setSession(converted);
       setLoadingSession(false);
       return;
     }
@@ -343,11 +331,9 @@ export const PlayPage: React.FC<PlayPageProps> = ({
     setLoadingSession(true);
     setSessionError('');
     api
-      .quarkGetSession(sessionId)
-      .then((info) => {
+      .quarkGetSessionUnified(sessionId)
+      .then((unified) => {
         if (cancelled) return;
-        putSessionCache(info);
-        const unified = quarkSessionToUnified(info, initialMeta);
         putUnifiedSession(unified);
         setSession(unified);
         setActiveLineId(unified.activeLineId);
@@ -365,9 +351,7 @@ export const PlayPage: React.FC<PlayPageProps> = ({
     sessionId,
     initialSession,
     initialMeta,
-    sessionCache,
-    unifiedSessionCache,
-    putSessionCache,
+    getUnifiedSession,
     putUnifiedSession,
   ]);
 
@@ -762,48 +746,19 @@ export const PlayPage: React.FC<PlayPageProps> = ({
           sess.origin !== 'live' || settings.site.saveLivePlayRecords;
         if (shouldSave) {
           const epIdx = st.episodeIndex ?? episodeIndexRef.current;
-          const line = getActiveLine(sess, activeLineIdRef.current);
-          const eps = getActiveEpisodes(sess, activeLineIdRef.current);
-          const ep = eps[epIdx];
           void api
-            .savePlayRecord({
-              id: sess.id,
-              title: metaRef.current.title || sess.title,
-              shareUrl: sess.shareUrl || ep?.url || '',
-              passcode: sess.passcode || '',
-              poster: metaRef.current.poster || sess.poster || '',
-              backdrop: metaRef.current.backdrop || sess.backdrop || '',
-              year: metaRef.current.year || sess.year || '',
-              tmdbId: metaRef.current.tmdbId ?? sess.tmdbId ?? null,
-              mediaType: metaRef.current.mediaType ?? sess.mediaType ?? null,
-              episodeIndex: epIdx,
-              episodeName: ep?.displayTitle || ep?.name || `第 ${epIdx + 1} 集`,
-              totalEpisodes: Math.max(1, eps.length),
-              positionSec: sess.origin === 'live' ? 0 : st.timePos,
-              durationSec: sess.origin === 'live' ? 0 : st.duration,
-              quality: activeQualityRef.current || (isQuarkSession(sess) ? '原画' : '直链'),
-              updatedAt: Math.floor(Date.now() / 1000),
-              source: sess.sourceKind,
-              sourceName: sess.sourceName,
-              origin: sess.origin,
-              searchTitle:
-                metaRef.current.searchTitle || sess.searchTitle || metaRef.current.title || sess.title,
-              isAnime: sess.isAnime,
-              isDuanju: sess.isDuanju,
-              line: line && line.id !== 'default' ? line.name : '',
-              episodeProgressJson: JSON.stringify({
-                ...episodeProgressRef.current,
-                ...(sess.origin !== 'live' && st.duration > 1
-                  ? {
-                      [String(epIdx)]: {
-                        positionSec: st.timePos,
-                        durationSec: st.duration,
-                        updatedAt: Math.floor(Date.now() / 1000),
-                      },
-                    }
-                  : {}),
-              }),
-            })
+            .savePlayRecord(
+              buildSessionPlayRecord({
+                session: sess,
+                episodeIndex: epIdx,
+                positionSec: st.timePos,
+                durationSec: st.duration,
+                lineId: activeLineIdRef.current,
+                quality: activeQualityRef.current,
+                meta: metaRef.current,
+                existingProgressMap: episodeProgressRef.current,
+              })
+            )
             .then(() => refreshPlayRecords())
             .catch(() => {});
         }
@@ -815,7 +770,7 @@ export const PlayPage: React.FC<PlayPageProps> = ({
     };
   }, [sessionId, refreshPlayRecords, settings.site.saveLivePlayRecords]);
 
-  // Auto-match danmaku: remembered animeId -> /api/v2/match (title-aware) -> /api/v2/search/anime fallback
+  // Auto-match danmaku via canonical 3-stage pipeline (`danmakuService.ts`)
   const autoMatchDanmaku = useCallback(
     async (
       sess: UnifiedPlaySession,
@@ -824,7 +779,14 @@ export const PlayPage: React.FC<PlayPageProps> = ({
     ) => {
       const interactive = Boolean(opts?.interactive);
       if (!interactive && sess.origin === 'live') return;
-      if (!interactive && (!settings.danmaku.enabled || !settings.danmaku.autoMatch || settings.danmaku.defaultAutoLoad === false)) return;
+      if (
+        !interactive &&
+        (!settings.danmaku.enabled ||
+          !settings.danmaku.autoMatch ||
+          settings.danmaku.defaultAutoLoad === false)
+      ) {
+        return;
+      }
       const lineId = opts?.lineId || activeLineIdRef.current;
       const episodes = getActiveEpisodes(sess, lineId);
       const ep = episodes[epIdx];
@@ -837,123 +799,37 @@ export const PlayPage: React.FC<PlayPageProps> = ({
       setDanmakuStatus('matching');
       setDanmakuNote('正在匹配并拉取弹幕...');
 
-      const inject = async (
-        episodeId: number,
-        animeId: number | null,
-        animeTitle: string,
-        episodeTitle: string
-      ) => {
-        if (isStale()) return;
-        const loaded = await api.danmakuLoadToMpv({
-          episodeId,
-          animeId,
-          animeTitle,
-          episodeTitle,
-          applyToMpv: true,
-          visible: true,
-          mediaKey: sess.id,
-        });
-        if (isStale()) return;
-        putDanmakuCache(cacheKey, loaded);
-        setDanmakuStatus('loaded');
-        setDanmakuNote('');
-        const shortTitle = stripDanmakuSource(loaded.animeTitle) || loaded.animeTitle;
-        if (loaded.renderedCount > 0) {
-          showToast(`已加载 ${loaded.renderedCount} 条弹幕（${shortTitle}）`, 'success');
-        } else {
-          showToast(`已匹配「${shortTitle}」，但当前暂无可显示弹幕`, 'info');
-        }
-      };
-
-      let lastErr: unknown = null;
-      const titleSource = metaRef.current.title || sess.title || ep.displayTitle || ep.name;
-      const searchTitle = cleanMediaTitle(titleSource);
-
       try {
-        // 1. Remembered anime mapping for this session
-        const memory = await api.danmakuGetMemory(sess.id).catch(() => null);
-        if (isStale()) return;
-        if (memory) {
-          try {
-            const epRes = await api.danmakuGetEpisodes(memory.animeId);
-            if (isStale()) return;
-            const picked = pickBestDanmakuEpisode(
-              epRes.episodes,
-              ep.episode,
-              epIdx,
-              episodes.length
-            );
-            if (picked) {
-              await inject(
-                picked.episodeId,
-                memory.animeId,
-                memory.animeTitle,
-                picked.episodeTitle
-              );
-              return;
-            }
-          } catch (e) {
-            lastErr = e;
-          }
-        }
-
-        // 2. Title-aware /api/v2/match
-        const matchNames = buildMatchFileNames({
+        const outcome = await autoMatchAndLoadDanmaku({
+          mediaKey: sess.id,
           fileName: ep.name,
-          title: titleSource,
+          title: metaRef.current.title || sess.title || ep.displayTitle || ep.name,
+          year: metaRef.current.year,
           season: ep.season,
           episode: ep.episode,
           episodeIndex: epIdx,
           totalFiles: episodes.length,
+          isStale,
         });
-        for (const candidateName of matchNames) {
-          if (isStale()) return;
-          try {
-            const matches = await api.danmakuMatch(candidateName);
-            if (isStale()) return;
-            if (matches.length > 0) {
-              const best = matches[0];
-              await inject(best.episodeId, best.animeId, best.animeTitle, best.episodeTitle);
-              return;
-            }
-          } catch (e) {
-            lastErr = e;
+        if (outcome.kind === 'stale' || isStale()) return;
+
+        if (outcome.kind === 'loaded') {
+          const loaded = outcome.loaded;
+          putDanmakuCache(cacheKey, loaded);
+          setDanmakuVersion((v) => v + 1);
+          setDanmakuStatus('loaded');
+          setDanmakuNote('');
+          const shortTitle = stripDanmakuSource(loaded.animeTitle) || loaded.animeTitle;
+          if (loaded.renderedCount > 0) {
+            showToast(`已加载 ${loaded.renderedCount} 条弹幕（${shortTitle}）`, 'success');
+          } else {
+            showToast(`已匹配「${shortTitle}」，但当前暂无可显示弹幕`, 'info');
           }
+          return;
         }
 
-        // 3. Keyword search fallback
-        if (searchTitle) {
-          if (isStale()) return;
-          const animes = await api.danmakuSearch(searchTitle);
-          if (isStale()) return;
-          const bestAnime = pickBestDanmakuAnime(animes, searchTitle, {
-            year: metaRef.current.year,
-            totalFiles: episodes.length,
-          });
-          if (bestAnime) {
-            const epRes = await api.danmakuGetEpisodes(bestAnime.animeId);
-            if (isStale()) return;
-            const picked = pickBestDanmakuEpisode(
-              epRes.episodes,
-              ep.episode,
-              epIdx,
-              episodes.length
-            );
-            if (picked) {
-              await inject(
-                picked.episodeId,
-                bestAnime.animeId,
-                bestAnime.animeTitle,
-                picked.episodeTitle
-              );
-              return;
-            }
-          }
-        }
-
-        if (isStale()) return;
-        if (lastErr) {
-          const msg = getErrorMessage(lastErr, '自动匹配弹幕失败');
+        if (outcome.kind === 'empty' && outcome.lastError) {
+          const msg = getErrorMessage(outcome.lastError, '自动匹配弹幕失败');
           setDanmakuStatus('error');
           setDanmakuNote(msg);
           if (interactive) {
@@ -961,14 +837,15 @@ export const PlayPage: React.FC<PlayPageProps> = ({
             setRightTab('danmaku');
             showToast(`弹幕加载失败: ${msg}`, 'error');
           }
-        } else {
-          setDanmakuStatus('empty');
-          setDanmakuNote('未自动匹配到弹幕，请在弹幕面板手动搜索');
-          if (interactive) {
-            setIsEpisodeSelectorCollapsed(false);
-            setRightTab('danmaku');
-            showToast('未自动匹配到弹幕，请尝试手动搜索片名', 'info');
-          }
+          return;
+        }
+
+        setDanmakuStatus('empty');
+        setDanmakuNote('未自动匹配到弹幕，请在弹幕面板手动搜索');
+        if (interactive) {
+          setIsEpisodeSelectorCollapsed(false);
+          setRightTab('danmaku');
+          showToast('未自动匹配到弹幕，请尝试手动搜索片名', 'info');
         }
       } catch (e) {
         if (isStale()) return;
@@ -982,7 +859,13 @@ export const PlayPage: React.FC<PlayPageProps> = ({
         }
       }
     },
-    [putDanmakuCache, settings.danmaku.autoMatch, settings.danmaku.enabled, showToast]
+    [
+      putDanmakuCache,
+      settings.danmaku.autoMatch,
+      settings.danmaku.defaultAutoLoad,
+      settings.danmaku.enabled,
+      showToast,
+    ]
   );
 
   const startEpisode = useCallback(
@@ -1008,7 +891,7 @@ export const PlayPage: React.FC<PlayPageProps> = ({
         activeLineIdRef.current = resolvedLineId;
       }
 
-      const cachedDm = danmakuCacheRef.current[`${sess.id}:${resolvedLineId}:${epIdx}`] || null;
+      const cachedDm = getDanmakuCache(`${sess.id}:${resolvedLineId}:${epIdx}`);
       setEpisodeIndex(epIdx);
       setLaunching(true);
       setLaunchError(null);
@@ -1116,109 +999,14 @@ export const PlayPage: React.FC<PlayPageProps> = ({
             .catch(() => {});
         } else {
           // Unified generic media pipeline (CMS / Script / TVBox / Direct / M3U8 / Live / Local)
-          let targetUrl = ep.url?.trim() || sess.shareUrl?.trim() || '';
-          if (!targetUrl) {
-            throw new Error('当前剧集缺少可播放地址');
-          }
-          let resolvedExtraHeaders: {
-            userAgent?: string | null;
-            referer?: string | null;
-            origin?: string | null;
-            cookie?: string | null;
-            extra?: Record<string, string>;
-          } | null = null;
-          let resolvedIsLive = sess.origin === 'live';
-          let resolvedAllowPrivate = false;
-          let effProxyMode =
-            ep.proxyMode && ep.proxyMode !== 'quark'
-              ? ep.proxyMode
-              : sess.proxyMode && sess.proxyMode !== 'quark'
-                ? sess.proxyMode
-                : 'auto';
+          const resolvedTarget = await resolveEpisodePlayTarget({
+            session: sess,
+            line,
+            episode: ep,
+            episodeIndex: epIdx,
+          });
+          extraHint += resolvedTarget.hintLabel;
 
-          const toMediaHeaders = (raw?: Record<string, string>) => {
-            if (!raw || Object.keys(raw).length === 0) return null;
-            const extra: Record<string, string> = {};
-            const out: {
-              userAgent?: string;
-              referer?: string;
-              origin?: string;
-              cookie?: string;
-              extra: Record<string, string>;
-            } = { extra };
-            for (const [k, v] of Object.entries(raw)) {
-              const lk = k.toLowerCase();
-              if (lk === 'user-agent') out.userAgent = v;
-              else if (lk === 'referer') out.referer = v;
-              else if (lk === 'origin') out.origin = v;
-              else if (lk === 'cookie') out.cookie = v;
-              else extra[k] = v;
-            }
-            return out;
-          };
-
-          // T1.5: Lazy resolve for script sources (skip when needResolve === false!)
-          if (sess.sourceKind === 'script' && ep.needResolve) {
-            const rawSourceKey = line?.sourceKey || sess.sourceKey || '';
-            const rest = rawSourceKey.startsWith('script:')
-              ? rawSourceKey.slice('script:'.length)
-              : rawSourceKey;
-            const sep = rest.indexOf(':');
-            const scriptKey = sep >= 0 ? rest.slice(0, sep) : rest;
-            const subSourceId =
-              ep.folderPath || (sep >= 0 ? rest.slice(sep + 1) : '') || line?.remarks || 'default';
-            if (scriptKey) {
-              const resolved = await api.scriptsResolvePlayUrl({
-                scriptKey,
-                sourceId: subSourceId,
-                episodeIndex: epIdx,
-                playUrl: ep.rawFid || targetUrl,
-              });
-              if (!resolved.url?.trim()) {
-                throw new Error('脚本 resolvePlayUrl 返回空播放地址');
-              }
-              targetUrl = resolved.url.trim();
-              resolvedExtraHeaders = toMediaHeaders(resolved.headers);
-              extraHint += ' · 脚本解析';
-            }
-          }
-
-          // T1.8: Lazy resolve for TVBox bridge sources (supports multi-line flag + token-safe relay)
-          if (sess.sourceKind === 'tvbox' && ep.needResolve) {
-            const siteKey = sess.sourceKey.startsWith('tvbox:')
-              ? sess.sourceKey.slice('tvbox:'.length)
-              : sess.sourceKey;
-            const flag = ep.folderPath || line?.remarks || line?.name || '';
-            const resolved = await api.tvboxResolvePlay({
-              siteKey,
-              flag,
-              episodeId: ep.rawFid || targetUrl,
-            });
-            if (resolved.needsParse) {
-              throw new Error('该 TVBox 线路需要网页二次解析（嗅探/P2P），请切换其他线路');
-            }
-            if (!resolved.url?.trim()) {
-              throw new Error('TVBox 桥接未返回有效播放地址');
-            }
-            resolvedIsLive = resolvedIsLive || Boolean(resolved.isLive);
-            if (resolved.relayUrl) {
-              targetUrl = resolved.relayUrl;
-              effProxyMode = 'none';
-              resolvedAllowPrivate = true;
-              extraHint += ' · TVBox 中转';
-            } else {
-              targetUrl = resolved.url.trim();
-              resolvedExtraHeaders = toMediaHeaders(resolved.headers);
-              extraHint += ' · TVBox 直连';
-            }
-          }
-
-          const combinedHeaders = mergeHeaders(
-            sess.headers,
-            line?.headers,
-            ep.headers,
-            resolvedExtraHeaders
-          );
           const matchedSubs = sess.subtitles
             .filter(
               (s) =>
@@ -1229,18 +1017,18 @@ export const PlayPage: React.FC<PlayPageProps> = ({
             .slice(0, 4);
 
           const res = await api.mpvPlayMedia({
-            url: targetUrl,
+            url: resolvedTarget.url,
             title: displayTitle,
             sessionId: sess.id,
             episodeIndex: epIdx,
-            headers: combinedHeaders ?? null,
-            startSec: resolvedIsLive ? 0 : opts?.startSec ?? 0,
+            headers: resolvedTarget.headers,
+            startSec: resolvedTarget.isLive ? 0 : opts?.startSec ?? 0,
             subtitles: matchedSubs,
             danmakuAssPath: cachedDm?.assPath ?? null,
-            proxyMode: effProxyMode,
+            proxyMode: resolvedTarget.proxyMode,
             sourceKey: line?.sourceKey || sess.sourceKey,
-            isLive: resolvedIsLive,
-            allowPrivateProxy: resolvedAllowPrivate,
+            isLive: resolvedTarget.isLive,
+            allowPrivateProxy: resolvedTarget.allowPrivateProxy,
             qualityLabel: opts?.quality || null,
           });
           setStreamUrl(res.streamUrl);
@@ -1262,33 +1050,18 @@ export const PlayPage: React.FC<PlayPageProps> = ({
         const shouldSaveRecord =
           sess.origin !== 'live' || settings.site.saveLivePlayRecords;
         if (shouldSaveRecord) {
-          await api.savePlayRecord({
-            id: sess.id,
-            title: metaRef.current.title || sess.title,
-            shareUrl: sess.shareUrl || ep.url || '',
-            passcode: sess.passcode || '',
-            poster: metaRef.current.poster || sess.poster || '',
-            backdrop: metaRef.current.backdrop || sess.backdrop || '',
-            year: metaRef.current.year || sess.year || '',
-            tmdbId: metaRef.current.tmdbId ?? sess.tmdbId ?? null,
-            mediaType: metaRef.current.mediaType ?? sess.mediaType ?? null,
-            episodeIndex: epIdx,
-            episodeName: ep.displayTitle || ep.name,
-            totalEpisodes: Math.max(1, episodes.length),
-            positionSec: sess.origin === 'live' ? 0 : opts?.startSec ?? 0,
-            durationSec: 0,
-            quality: launchedQuality,
-            updatedAt: Math.floor(Date.now() / 1000),
-            source: sess.sourceKind,
-            sourceName: sess.sourceName,
-            origin: sess.origin,
-            searchTitle:
-              metaRef.current.searchTitle || sess.searchTitle || metaRef.current.title || sess.title,
-            isAnime: sess.isAnime,
-            isDuanju: sess.isDuanju,
-            line: line && line.id !== 'default' ? line.name : '',
-            episodeProgressJson: JSON.stringify(episodeProgressRef.current),
-          });
+          await api.savePlayRecord(
+            buildSessionPlayRecord({
+              session: sess,
+              episodeIndex: epIdx,
+              positionSec: sess.origin === 'live' ? 0 : opts?.startSec ?? 0,
+              durationSec: 0,
+              lineId: resolvedLineId,
+              quality: launchedQuality,
+              meta: metaRef.current,
+              existingProgressMap: episodeProgressRef.current,
+            })
+          );
           void refreshPlayRecords();
         }
 
@@ -1313,8 +1086,11 @@ export const PlayPage: React.FC<PlayPageProps> = ({
     },
     [
       autoMatchDanmaku,
+      getDanmakuCache,
+      offlineMap,
       refreshPlayRecords,
       setActivePlayMeta,
+      settings.download?.preferOfflinePlayback,
       settings.site.saveLivePlayRecords,
       showToast,
     ]

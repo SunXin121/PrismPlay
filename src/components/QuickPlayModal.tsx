@@ -46,11 +46,9 @@ export const QuickPlayModal: React.FC = () => {
   const [checkResult, setCheckResult] = useState<PancheckLinkResult | null>(null);
 
   const detectedNetdisk = useMemo(() => detectNetdiskLinkLocal(rawInput), [rawInput]);
-  const detectedKind = useMemo(() => {
-    if (detectedNetdisk) return detectedNetdisk.provider === 'quark' ? 'quark' : 'netdisk';
-    return detectInputPlayKind(rawInput);
-  }, [detectedNetdisk, rawInput]);
-  const isNetdisk = detectedKind === 'quark' || detectedKind === 'netdisk' || detectedKind === 'unknown';
+  const detectedKind = useMemo(() => detectInputPlayKind(rawInput), [rawInput]);
+  const isNetdisk =
+    detectedKind === 'quark' || detectedKind === 'netdisk' || detectedKind === 'unknown';
 
   if (!quickPlayOpen) return null;
 

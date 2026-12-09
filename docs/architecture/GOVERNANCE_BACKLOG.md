@@ -49,14 +49,14 @@ Baseline: `5ca135c` (`main`, v1.1.0) — Frontend `pnpm build` OK, Rust `93/93` 
 - [x] Rename misnamed `src/lib/externalPlayers.ts` to `src/lib/episodeUtils.ts` (aligning all 13 subtitle priority formats & Chinese tags with Rust `subtitle.rs`), adopt `getRouteSnapshotKey` and `parseNotificationLink` in `router.ts` across all 6 snapshot pages + `NotificationPanel`, and sync startup WebView background color in Rust `lib.rs` with `built_in_theme`
 
 ### Batch 5: Frontend Store Decomposition & Canonical Domain Services (`F2`)
-- [ ] Decompose `src/store/appStore.tsx` (1,704 LOC) into isolated providers/contexts (`ToastContext`, `PlayerViewportContext`, `DownloadStoreContext`, ref-backed `SessionCache`, slim `AppContext`) eliminating the 56-component re-render blast radius on toast, `mpv:state`, `proxy:stats`, and `videoCutout` updates
-- [ ] Migrate Quark share playback/recovery onto `UnifiedPlaySession`, deleting legacy `sessionCache: Record<string, QuarkSessionInfo>` and `quarkSessionToUnified`
-- [ ] Fix `reloadAllData()` to clear page snapshots, session caches, and danmaku caches on factory reset / backup import
-- [ ] Extract canonical frontend domain services/hooks:
-  - `src/lib/vodMapper.ts` (unifying 6x `CmsVideoItem -> VideoCard + FavoriteItem` + local proxy poster fallback + `FavoriteItem` routing across `HomePage` & `LibraryPage`)
+- [x] Decompose `src/store/appStore.tsx` into isolated providers/contexts (`ToastProvider`, `PlayerViewportProvider`, `DownloadStoreProvider`, `PlayerTelemetryProvider`, ref-backed LRU `SessionCache` & `DanmakuCache`, slim `AppInnerProvider`) eliminating the 56-component re-render blast radius on toast, `mpv:state`, `proxy:stats`, and `videoCutout` updates
+- [x] Migrate Quark share playback/recovery onto `UnifiedPlaySession` (`quarkOpenShareUnified` / `quarkGetSessionUnified`), deleting legacy `sessionCache`, `quarkSessionToUnified`, `QuarkSessionInfo`, `QuarkShareFile`, and `quark_open_share` / `quark_get_session` IPC commands
+- [x] Fix `reloadAllData()` to clear page snapshots, session caches, and danmaku caches on factory reset / backup import
+- [x] Extract canonical frontend domain services/hooks:
+  - `src/lib/vodMapper.ts` (unifying `CmsVideoItem -> VideoCard + FavoriteItemInput` + local proxy poster fallback + `routeFavoriteItem` across `HomePage` & `LibraryPage`)
   - `src/lib/episodeResolver.ts` (unifying 4-branch episode URL resolution across `PlayPage` & `DownloadEpisodeSelector`, fixing dropped HTTP `headers` on Script/TVBox downloads)
-  - `src/lib/playRecordService.ts` & `src/hooks/useImmersivePlayer.ts` (fixing `DuanjuPlayPage` progress loss, unconditional `mpvStop` unmount bug, and `WebLivePage` history/tracks parity)
-  - `src/lib/danmakuService.ts` (unifying `PlayPage` & `DanmakuPanel` auto-match pipeline and fixing `DanmakuPanel` filter JSON export file write)
+  - `src/lib/playRecordService.ts` & `src/hooks/useImmersivePlayer.ts` (fixing `DuanjuPlayPage` progress loss, session-guarded `mpvStop` unmount race, and `WebLivePage` history/tracks parity)
+  - `src/lib/danmakuService.ts` (unifying `PlayPage` & `DanmakuPanel` 3-stage auto-match pipeline including `danmakuGetMemory` and fixing `DanmakuPanel` filter JSON export file write)
   - Fix `detectInputPlayKind` for all 7 netdisk providers (fixing `SearchPage` non-Quark link banner & dead branch)
 
 ### Batch 6: UI Primitives, Design System Normalization, Page Refactoring & Bundle Optimization (`F3` & `F4`)

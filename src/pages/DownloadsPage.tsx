@@ -18,8 +18,8 @@ import { BatchActionBar } from '@/components/BatchActionBar';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
 import { formatBytes, formatSpeed } from '@/lib/format';
-import { pickOpenDirectory, subscribeTauriEvent } from '@/lib/tauri';
-import { useApp } from '@/store/appStore';
+import { pickOpenDirectory } from '@/lib/tauri';
+import { useApp, useDownloads } from '@/store/appStore';
 import type { DownloadTaskRecord } from '@/types';
 
 type FilterTab = 'all' | 'active' | 'completed' | 'failed';
@@ -27,7 +27,7 @@ type FilterTab = 'all' | 'active' | 'completed' | 'failed';
 /** Phase 6 (T6.3): Full offline download management center with folder picker, concurrency config & direct local playback. */
 export const DownloadsPage: React.FC = () => {
   const { settings, updateSettings, openDirectUrlAndPlay, showToast } = useApp();
-  const [tasks, setTasks] = useState<DownloadTaskRecord[]>([]);
+  const { tasks, refreshDownloads } = useDownloads();
   const [rootDir, setRootDir] = useState('');
   const [tab, setTab] = useState<FilterTab>('all');
   const [showConfig, setShowConfig] = useState(false);
@@ -45,8 +45,7 @@ export const DownloadsPage: React.FC = () => {
   const loadTasks = useCallback(async () => {
     if (!isTauriRuntime()) return;
     try {
-      const [list, dir] = await Promise.all([api.downloadList(), api.downloadGetRootDir()]);
-      setTasks(list);
+      const [list, dir] = await Promise.all([refreshDownloads(), api.downloadGetRootDir()]);
       setRootDir(dir);
       const existing = new Set(list.map((t) => t.id));
       setSelectedIds((prev) => {
@@ -62,21 +61,10 @@ export const DownloadsPage: React.FC = () => {
     } catch (e) {
       showToast(getErrorMessage(e, '加载下载列表失败'), 'error');
     }
-  }, [showToast]);
+  }, [refreshDownloads, showToast]);
 
   useEffect(() => {
     void loadTasks();
-    return subscribeTauriEvent<DownloadTaskRecord>('download:progress', (u) => {
-      setTasks((prev) => {
-        const idx = prev.findIndex((t) => t.id === u.id);
-        if (idx >= 0) {
-          const next = prev.slice();
-          next[idx] = u;
-          return next;
-        }
-        return [u, ...prev];
-      });
-    });
   }, [loadTasks]);
 
   const counts = useMemo(() => {

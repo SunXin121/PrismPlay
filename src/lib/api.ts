@@ -67,7 +67,6 @@ import type {
   PreparedSubtitleInfo,
   ProxyStats,
   QuarkPlayUrlItem,
-  QuarkSessionInfo,
   QuarkTransferResult,
   SavedQuarkFileRecord,
   ScheduledTaskInfo,
@@ -272,12 +271,8 @@ export const api = {
 
   // Quark Netdisk
   quarkValidateCookie: (cookie: string) => invoke<string>('quark_validate_cookie', { cookie }),
-  quarkOpenShare: (shareUrl: string, passcode?: string, title?: string) =>
-    invoke<QuarkSessionInfo>('quark_open_share', { shareUrl, passcode, title }),
   quarkOpenShareUnified: (shareUrl: string, passcode?: string, title?: string) =>
     invoke<UnifiedPlaySession>('quark_open_share_unified', { shareUrl, passcode, title }),
-  quarkGetSession: (sessionId: string) =>
-    invoke<QuarkSessionInfo>('quark_get_session', { sessionId }),
   quarkGetSessionUnified: (sessionId: string) =>
     invoke<UnifiedPlaySession>('quark_get_session_unified', { sessionId }),
   quarkTransferShare: (shareUrl: string, passcode?: string, savePath?: string) =>
@@ -688,7 +683,8 @@ export const api = {
     visible?: boolean;
     overrideSettings?: DanmakuSettings;
   }) => invoke<DanmakuLoadedInfo>('danmaku_import_xml', params),
-  danmakuExportFilters: () => invoke<string>('danmaku_export_filters'),
+  danmakuExportFilters: (filePath?: string) =>
+    invoke<string>('danmaku_export_filters', { filePath }),
   danmakuImportFilters: (payload: string, replace = false) =>
     invoke<number>('danmaku_import_filters', { payload, replace }),
   checkFavoritesUpdates: (maxItems = 60) =>

@@ -10,7 +10,7 @@ import {
 import { MobileBottomNav } from './MobileBottomNav';
 import { MobileHeader } from './MobileHeader';
 import { Sidebar } from './Sidebar';
-import { useApp } from '@/store/appStore';
+import { useApp, useVideoCutout } from '@/store/appStore';
 import type { VideoCutoutRect } from '@/types';
 
 /**
@@ -98,10 +98,10 @@ export const PageLayout: React.FC<{ children: React.ReactNode }> = ({ children }
     navigate,
     sidebarCollapsed,
     setQuickPlayOpen,
-    videoCutout,
     playBackdropUrl,
     hideNavigation,
   } = useApp();
+  const videoCutout = useVideoCutout();
 
   const isPlayPage = route.name === 'play';
   const isDuanjuPlayPage = route.name === 'duanju-play';

@@ -328,9 +328,27 @@ pub async fn danmaku_import_xml(
 }
 
 #[tauri::command]
-pub async fn danmaku_export_filters(state: State<'_, AppState>) -> AppResult<String> {
+pub async fn danmaku_export_filters(
+    state: State<'_, AppState>,
+    file_path: Option<String>,
+) -> AppResult<String> {
     let rules = state.db.list_danmaku_filters()?;
-    Ok(serde_json::to_string_pretty(&rules)?)
+    let json = serde_json::to_string_pretty(&rules)?;
+    if let Some(raw_path) = file_path {
+        let trimmed = raw_path.trim();
+        if !trimmed.is_empty() {
+            let p = std::path::Path::new(trimmed);
+            if let Some(parent) = p.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| AppError::msg(format!("创建导出目录失败: {e}")))?;
+                }
+            }
+            std::fs::write(p, json.as_bytes())
+                .map_err(|e| AppError::msg(format!("写入弹幕过滤规则文件失败: {e}")))?;
+        }
+    }
+    Ok(json)
 }
 
 #[tauri::command]

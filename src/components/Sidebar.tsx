@@ -21,7 +21,7 @@ import {
   Tv,
   Video,
 } from 'lucide-react';
-import { useApp } from '@/store/appStore';
+import { useApp, useVideoCutout } from '@/store/appStore';
 import type { AppRoute } from '@/types';
 
 interface NavItem {
@@ -100,8 +100,8 @@ export const Sidebar: React.FC = () => {
     unreadNotificationCount,
     mpvDetect,
     recommendScriptCount,
-    videoCutout,
   } = useApp();
+  const videoCutout = useVideoCutout();
 
   const isVideoPlaying = Boolean(videoCutout?.visible);
 

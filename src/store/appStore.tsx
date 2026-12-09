@@ -7,9 +7,10 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { api, getErrorMessage, isTauriRuntime, setProxyAuthToken } from '@/lib/api';
+import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
 import { detectNetdiskLinkLocal, looksLikeQuarkLink, normalizeCloudToProvider } from '@/lib/format';
 import { isDuanjuVerticalDisabled } from '@/lib/localSettings';
+import { buildSessionPlayRecord } from '@/lib/playRecordService';
 import {
   finishTopProgress,
   parseRoute,
@@ -17,19 +18,16 @@ import {
   startTopProgress,
   triggerGlobalError,
 } from '@/lib/router';
-import {
-  buildDirectPlaySession,
-  getActiveEpisodes,
-  getActiveLine,
-  quarkSessionToUnified,
-} from '@/lib/session';
+import { buildDirectPlaySession } from '@/lib/session';
 import {
   DEFAULT_MPV_STATE,
-  DEFAULT_PROXY_STATS,
   DEFAULT_SETTINGS,
   mergeWithDefaultSettings,
 } from '@/lib/settingsDefaults';
-import { getSidebarCollapsed, setSidebarCollapsed as persistSidebarCollapsed } from '@/lib/storageKeys';
+import {
+  getSidebarCollapsed,
+  setSidebarCollapsed as persistSidebarCollapsed,
+} from '@/lib/storageKeys';
 import { subscribeTauriEvent } from '@/lib/tauri';
 import { applyRuntimeTheme, resolveThemeBgRgb } from '@/lib/themes';
 import type {
@@ -45,17 +43,24 @@ import type {
   MpvState,
   PlayContextMeta,
   PlayRecord,
-  ProxyStats,
-  QuarkSessionInfo,
   UnifiedPlaySession,
   VideoCutoutRect,
 } from '@/types';
+import { DownloadStoreProvider, useDownloads } from './downloadStore';
+import { PlayerTelemetryProvider, useMpvState, useProxyStats } from './telemetryStore';
+import { ToastProvider, useToastActions, useToasts, type ToastItem } from './toastStore';
+import { PlayerViewportProvider, useSetVideoCutout, useVideoCutout } from './viewportStore';
 
-export interface ToastItem {
-  id: number;
-  message: string;
-  type: 'success' | 'error' | 'info';
-}
+export {
+  useDownloads,
+  useMpvState,
+  useProxyStats,
+  useSetVideoCutout,
+  useToastActions,
+  useToasts,
+  useVideoCutout,
+};
+export type { ToastItem };
 
 interface HistoryEntry {
   id: string;
@@ -64,6 +69,10 @@ interface HistoryEntry {
 }
 
 const MAX_HISTORY_ENTRIES = 40;
+const MAX_SESSION_CACHE = 16;
+const MAX_DANMAKU_CACHE = 24;
+const MAX_PAGE_SNAPSHOTS = 10;
+
 let historySeq = 1;
 const makeEntryId = () => `nav-${historySeq++}`;
 
@@ -75,37 +84,24 @@ function getInitialRoute(): AppRoute {
   return { name: 'home' };
 }
 
-function mergeEpisodeProgress(
-  existingJson: string | undefined,
-  episodeIndex: number,
-  positionSec: number,
-  durationSec: number
-): string {
-  let map: Record<string, { positionSec: number; durationSec: number; updatedAt: number }> = {};
-  if (existingJson && existingJson !== '{}') {
-    try {
-      const parsed = JSON.parse(existingJson);
-      if (parsed && typeof parsed === 'object') map = parsed;
-    } catch {
-      map = {};
-    }
+function setBoundedMapEntry<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: number): void {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > maxEntries) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+    else break;
   }
-  map[String(episodeIndex)] = {
-    positionSec: Math.round(positionSec * 10) / 10,
-    durationSec: Math.round(durationSec * 10) / 10,
-    updatedAt: Math.floor(Date.now() / 1000),
-  };
-  return JSON.stringify(map);
 }
 
-interface ActivePlayMetaState {
+export interface ActivePlayMetaState {
   sessionId: string;
   meta: PlayContextMeta;
   quality: string;
   lineId?: string;
 }
 
-interface AppContextValue {
+export interface AppContextValue {
   settings: AppSettings;
   settingsLoaded: boolean;
   updateSettings: (next: AppSettings, silent?: boolean) => Promise<void>;
@@ -141,11 +137,9 @@ interface AppContextValue {
   favoriteKeys: Set<string>;
   refreshFavorites: () => Promise<void>;
   toggleFavorite: (item: FavoriteItemInput) => Promise<boolean>;
-  sessionCache: Record<string, QuarkSessionInfo>;
-  putSessionCache: (info: QuarkSessionInfo) => void;
-  unifiedSessionCache: Record<string, UnifiedPlaySession>;
+  getUnifiedSession: (sessionId: string) => UnifiedPlaySession | undefined;
   putUnifiedSession: (session: UnifiedPlaySession) => void;
-  danmakuCache: Record<string, DanmakuLoadedInfo>;
+  getDanmakuCache: (key: string) => DanmakuLoadedInfo | null;
   putDanmakuCache: (key: string, info: DanmakuLoadedInfo | null) => void;
   openQuarkAndPlay: (
     shareUrl: string,
@@ -178,52 +172,21 @@ interface AppContextValue {
   openPlayRecord: (rec: PlayRecord) => Promise<void>;
   activePlayMeta: ActivePlayMetaState | null;
   setActivePlayMeta: (val: ActivePlayMetaState | null) => void;
-  videoCutout: VideoCutoutRect | null;
   setVideoCutout: (rect: VideoCutoutRect | null) => void;
   playBackdropUrl: string;
   setPlayBackdropUrl: (url: string) => void;
   hideNavigation: boolean;
   setHideNavigation: (hide: boolean) => void;
-  toasts: ToastItem[];
   showToast: (message: string, type?: 'success' | 'error' | 'info') => void;
-  dismissToast: (id: number) => void;
   reportGlobalError: (message: string) => void;
 }
 
-const MAX_SESSION_CACHE = 10;
-const MAX_DANMAKU_CACHE = 16;
-const MAX_PAGE_SNAPSHOTS = 10;
-
-function trimRecord<T>(rec: Record<string, T>, maxEntries: number): Record<string, T> {
-  const keys = Object.keys(rec);
-  if (keys.length <= maxEntries) return rec;
-  const next: Record<string, T> = {};
-  for (const k of keys.slice(keys.length - maxEntries)) {
-    next[k] = rec[k];
-  }
-  return next;
-}
-
-function isSameProxyStats(a: ProxyStats, b: ProxyStats): boolean {
-  return (
-    a.port === b.port &&
-    a.authToken === b.authToken &&
-    a.speedBytesPerSec === b.speedBytesPerSec &&
-    a.totalBytesDownloaded === b.totalBytesDownloaded &&
-    a.activeStreams === b.activeStreams &&
-    a.activeChunkRequests === b.activeChunkRequests &&
-    a.cacheHits === b.cacheHits &&
-    a.cacheMisses === b.cacheMisses &&
-    a.cacheBytes === b.cacheBytes &&
-    a.urlRefreshes === b.urlRefreshes
-  );
-}
-
 const AppContext = createContext<AppContextValue | null>(null);
-const MpvStateContext = createContext<MpvState>(DEFAULT_MPV_STATE);
-const ProxyStatsContext = createContext<ProxyStats>(DEFAULT_PROXY_STATS);
 
-export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+const AppInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { showToast } = useToastActions();
+  const setVideoCutout = useSetVideoCutout();
+
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [navState, setNavState] = useState<{
@@ -239,38 +202,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [quickPlayOpen, setQuickPlayOpen] = useState(false);
   const [notificationPanelOpen, setNotificationPanelOpen] = useState(false);
   const [unreadNotificationCount, setUnreadNotificationCount] = useState(0);
-  const [mpvState, setMpvState] = useState<MpvState>(DEFAULT_MPV_STATE);
   const [mpvDetect, setMpvDetect] = useState<MpvDetectInfo | null>(null);
-  const [proxyStats, setProxyStats] = useState<ProxyStats>(DEFAULT_PROXY_STATS);
+  const [proxyPort, setProxyPort] = useState<number>(0);
   const [playRecords, setPlayRecords] = useState<PlayRecord[]>([]);
   const [favorites, setFavorites] = useState<FavoriteItem[]>([]);
-  const [sessionCache, setSessionCache] = useState<Record<string, QuarkSessionInfo>>({});
-  const [unifiedSessionCache, setUnifiedSessionCache] = useState<
-    Record<string, UnifiedPlaySession>
-  >({});
-  const [danmakuCache, setDanmakuCache] = useState<Record<string, DanmakuLoadedInfo>>({});
   const [activePlayMeta, setActivePlayMeta] = useState<ActivePlayMetaState | null>(null);
-  const [videoCutout, setVideoCutout] = useState<VideoCutoutRect | null>(null);
   const [playBackdropUrl, setPlayBackdropUrl] = useState<string>('');
   const [hideNavigation, setHideNavigation] = useState<boolean>(false);
-  const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [recommendScriptCount, setRecommendScriptCount] = useState<number>(0);
 
-  const toastSeq = useRef(1);
   const snapshotMapRef = useRef<Map<string, unknown>>(new Map());
+  const sessionMapRef = useRef<Map<string, UnifiedPlaySession>>(new Map());
+  const danmakuMapRef = useRef<Map<string, DanmakuLoadedInfo>>(new Map());
+  const mpvStateRef = useRef<MpvState>(DEFAULT_MPV_STATE);
   const lastWrittenHashRef = useRef<string>('');
   const pendingScrollRestoreRef = useRef<number | null>(null);
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
-  const mpvStateRef = useRef(mpvState);
-  mpvStateRef.current = mpvState;
   const activePlayMetaRef = useRef(activePlayMeta);
   activePlayMetaRef.current = activePlayMeta;
-  const sessionCacheRef = useRef(sessionCache);
-  sessionCacheRef.current = sessionCache;
-  const unifiedSessionCacheRef = useRef(unifiedSessionCache);
-  unifiedSessionCacheRef.current = unifiedSessionCache;
   const playRecordsRef = useRef(playRecords);
   playRecordsRef.current = playRecords;
 
@@ -281,16 +232,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const canGoBack = navState.index > 0;
   const canGoForward = navState.index < navState.stack.length - 1;
 
-  const showToast = useCallback((message: string, type: 'success' | 'error' | 'info' = 'info') => {
-    const id = toastSeq.current++;
-    setToasts((prev) => [...prev.slice(-3), { id, message, type }]);
-    window.setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 3400);
-  }, []);
-
-  const dismissToast = useCallback((id: number) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
+  const handleProxyPortChange = useCallback((port: number) => {
+    setProxyPort((prev) => (prev === port ? prev : port));
   }, []);
 
   const reportGlobalError = useCallback((message: string) => {
@@ -298,13 +241,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const savePageSnapshot = useCallback(<T,>(key: string, data: T) => {
-    snapshotMapRef.current.delete(key);
-    snapshotMapRef.current.set(key, data);
-    while (snapshotMapRef.current.size > MAX_PAGE_SNAPSHOTS) {
-      const oldest = snapshotMapRef.current.keys().next().value;
-      if (oldest !== undefined) snapshotMapRef.current.delete(oldest);
-      else break;
-    }
+    setBoundedMapEntry(snapshotMapRef.current, key, data, MAX_PAGE_SNAPSHOTS);
   }, []);
 
   const getPageSnapshot = useCallback(<T,>(key: string): T | undefined => {
@@ -315,7 +252,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     snapshotMapRef.current.delete(key);
   }, []);
 
-  // Apply Tailwind dark class & document title
+  const getUnifiedSession = useCallback((sessionId: string): UnifiedPlaySession | undefined => {
+    return sessionMapRef.current.get(sessionId);
+  }, []);
+
+  const putUnifiedSession = useCallback((session: UnifiedPlaySession) => {
+    setBoundedMapEntry(sessionMapRef.current, session.id, session, MAX_SESSION_CACHE);
+  }, []);
+
+  const getDanmakuCache = useCallback((key: string): DanmakuLoadedInfo | null => {
+    return danmakuMapRef.current.get(key) ?? null;
+  }, []);
+
+  const putDanmakuCache = useCallback((key: string, info: DanmakuLoadedInfo | null) => {
+    if (!info) {
+      danmakuMapRef.current.delete(key);
+      return;
+    }
+    setBoundedMapEntry(danmakuMapRef.current, key, info, MAX_DANMAKU_CACHE);
+  }, []);
+
+  // Apply Tailwind dark class, runtime CSS theme variables, and idle WebView background
   useEffect(() => {
     const root = document.documentElement;
     if (settings.theme === 'light') {
@@ -345,16 +302,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     settings.appearance?.enableBuiltInTheme,
     settings.appearance?.customCss,
   ]);
-
-  // Preserve transparent background while embedded libmpv video cutout is active
-  useEffect(() => {
-    if (videoCutout?.visible) {
-      document.body.classList.add('mpv-cutout-active');
-    } else {
-      document.body.classList.remove('mpv-cutout-active');
-    }
-    return () => document.body.classList.remove('mpv-cutout-active');
-  }, [videoCutout?.visible]);
 
   const refreshUnreadNotifications = useCallback(async () => {
     if (!isTauriRuntime()) return;
@@ -554,7 +501,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
-  // Initial load + Tauri event listeners
+  // Initial load + low-frequency `sources:changed` listener
   useEffect(() => {
     if (!isTauriRuntime()) {
       setSettingsLoaded(true);
@@ -563,22 +510,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     (async () => {
       try {
-        const [s, rec, fav, det, st, ps, recScripts] = await Promise.all([
+        const [s, rec, fav, det, recScripts] = await Promise.all([
           api.getSettings(),
           api.listPlayRecords(80),
           api.listFavorites(),
           api.mpvDetect(),
-          api.mpvGetState(),
-          api.getProxyStats(),
           api.scriptsListRecommendSources().catch(() => []),
         ]);
         setSettings(mergeWithDefaultSettings(s));
         setPlayRecords(rec);
         setFavorites(fav);
         setMpvDetect(det);
-        setMpvState(st);
-        setProxyAuthToken(ps.authToken);
-        setProxyStats(ps);
         setRecommendScriptCount(recScripts.length);
       } catch (e) {
         const msg = getErrorMessage(e, '初始化数据失败');
@@ -589,89 +531,43 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     })();
 
-    const unsubs = [
-      subscribeTauriEvent<MpvState>('mpv:state', (payload) => {
-        setMpvState(payload);
-      }),
-      subscribeTauriEvent<ProxyStats>('proxy:stats', (payload) => {
-        setProxyAuthToken(payload.authToken);
-        setProxyStats((prev) => (isSameProxyStats(prev, payload) ? prev : payload));
-      }),
-      subscribeTauriEvent('sources:changed', () => {
-        void refreshSourceMeta();
-      }),
-    ];
-
-    return () => {
-      unsubs.forEach((u) => u());
-    };
+    return subscribeTauriEvent('sources:changed', () => {
+      void refreshSourceMeta();
+    });
   }, [refreshSourceMeta, showToast]);
 
-  // Periodically save playback progress to SQLite for BOTH Quark & generic UnifiedPlaySessions
+  // Periodically persist playback progress to SQLite for all UnifiedPlaySessions (Quark, Netdisk, VOD, Duanju)
   useEffect(() => {
     if (!isTauriRuntime()) return;
     const timer = window.setInterval(() => {
       const st = mpvStateRef.current;
       if (!st.running || !st.sessionId || st.episodeIndex == null || st.timePos < 1) return;
 
-      const unified = unifiedSessionCacheRef.current[st.sessionId];
-      const legacyQuark = sessionCacheRef.current[st.sessionId];
-      const session = unified || (legacyQuark ? quarkSessionToUnified(legacyQuark) : null);
+      const session = sessionMapRef.current.get(st.sessionId);
       if (!session) return;
-
       if (session.origin === 'live' && !settingsRef.current.site.saveLivePlayRecords) {
         return;
       }
 
       const active = activePlayMetaRef.current;
       const lineId = active?.sessionId === st.sessionId ? active.lineId : session.activeLineId;
-      const line = getActiveLine(session, lineId);
-      const episodes = getActiveEpisodes(session, lineId);
-      const ep = episodes[st.episodeIndex];
       const meta = active?.sessionId === st.sessionId ? active.meta : undefined;
       const existingRec = playRecordsRef.current.find((r) => r.id === session.id);
 
-      const record = {
-        id: session.id,
-        title: meta?.title || session.title,
-        shareUrl: session.shareUrl || ep?.url || '',
-        passcode: session.passcode || '',
-        poster: meta?.poster || session.poster || '',
-        backdrop: meta?.backdrop || session.backdrop || '',
-        year: meta?.year || session.year || '',
-        tmdbId: meta?.tmdbId ?? session.tmdbId ?? null,
-        mediaType: meta?.mediaType ?? session.mediaType ?? null,
+      const record = buildSessionPlayRecord({
+        session,
         episodeIndex: st.episodeIndex,
-        episodeName: ep?.displayTitle || ep?.name || `第 ${st.episodeIndex + 1} 集`,
-        totalEpisodes: Math.max(1, episodes.length),
-        positionSec: session.origin === 'live' ? 0 : st.timePos,
-        durationSec: session.origin === 'live' ? 0 : st.duration,
-        quality: active?.quality || (session.sourceKind === 'netdisk:quark' ? '原画' : '直链'),
-        updatedAt: Math.floor(Date.now() / 1000),
-        source: session.sourceKind,
-        sourceName: session.sourceName,
-        origin: session.origin,
-        searchTitle: meta?.searchTitle || session.searchTitle || meta?.title || session.title,
-        newEpisodes: existingRec?.newEpisodes ?? 0,
-        isAnime: session.isAnime,
-        isDuanju: session.isDuanju,
-        line: line?.id && line.id !== 'default' ? line.name : '',
-        episodeProgressJson:
-          session.origin === 'live'
-            ? '{}'
-            : mergeEpisodeProgress(
-                existingRec?.episodeProgressJson,
-                st.episodeIndex,
-                st.timePos,
-                st.duration
-              ),
-      };
+        positionSec: st.timePos,
+        durationSec: st.duration,
+        lineId,
+        quality: active?.sessionId === st.sessionId ? active.quality : undefined,
+        meta,
+        existingRecord: existingRec,
+      });
 
       api
         .savePlayRecord(record)
         .then(() => {
-          // Update ref in place instead of calling refreshPlayRecords() every tick, avoiding
-          // IPC serialization of 80 records + full-app React context re-renders during playback.
           const list = playRecordsRef.current;
           const idx = list.findIndex((r) => r.id === record.id);
           if (idx >= 0) {
@@ -710,7 +606,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     void updateSettings({ ...settings, theme: nextTheme }, true);
   }, [settings, updateSettings]);
 
-  // Ensure embedded cutout & fullscreen navigation lock reset whenever leaving embedded player routes
+  // Reset embedded cutout & fullscreen navigation lock whenever leaving embedded player routes
   const wasEmbeddedRouteRef = useRef(false);
   useEffect(() => {
     if (route.name !== 'play') {
@@ -743,45 +639,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           .catch(() => {});
       }
     }
-  }, [route.name, refreshPlayRecords]);
-
-  // Toggle transparent root class while native libmpv renders underneath the WebView
-  useEffect(() => {
-    const root = document.documentElement;
-    if (videoCutout?.visible) {
-      root.classList.add('prism-embedded-active');
-    } else {
-      root.classList.remove('prism-embedded-active');
-    }
-    return () => {
-      root.classList.remove('prism-embedded-active');
-    };
-  }, [videoCutout?.visible]);
-
-  const putUnifiedSession = useCallback((session: UnifiedPlaySession) => {
-    setUnifiedSessionCache((prev) =>
-      trimRecord({ ...prev, [session.id]: session }, MAX_SESSION_CACHE)
-    );
-  }, []);
-
-  const putSessionCache = useCallback((info: QuarkSessionInfo) => {
-    setSessionCache((prev) => trimRecord({ ...prev, [info.id]: info }, MAX_SESSION_CACHE));
-    setUnifiedSessionCache((prev) =>
-      trimRecord({ ...prev, [info.id]: quarkSessionToUnified(info) }, MAX_SESSION_CACHE)
-    );
-  }, []);
-
-  const putDanmakuCache = useCallback((key: string, info: DanmakuLoadedInfo | null) => {
-    setDanmakuCache((prev) => {
-      if (!info) {
-        if (!(key in prev)) return prev;
-        const next = { ...prev };
-        delete next[key];
-        return next;
-      }
-      return trimRecord({ ...prev, [key]: info }, MAX_DANMAKU_CACHE);
-    });
-  }, []);
+  }, [route.name, refreshPlayRecords, setVideoCutout]);
 
   const openUnifiedAndPlay = useCallback(
     (session: UnifiedPlaySession, meta?: PlayContextMeta) => {
@@ -860,6 +718,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       startTopProgress();
       try {
         const session = await api.duanjuGetSession(item.source, item.id);
+        if (!session.lines.some((l) => l.episodes.length > 0)) {
+          showToast(`「${item.title}」暂无可播放剧集`, 'info');
+          return;
+        }
         putUnifiedSession(session);
         navigate({
           name: 'duanju-play',
@@ -871,7 +733,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           session,
         });
       } catch (e) {
-        showToast(getErrorMessage(e, `打开短剧「${item.title}」失败`), 'error');
+        showToast(getErrorMessage(e, `获取短剧「${item.title}」详情失败`), 'error');
       } finally {
         finishTopProgress();
       }
@@ -892,12 +754,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       id?: string;
       meta?: PlayContextMeta;
     }) => {
-      if (!isTauriRuntime()) {
-        showToast('请在 Tauri 桌面客户端中运行以通过 mpv 播放视频', 'info');
+      const clean = params.url.trim();
+      if (!clean) {
+        showToast('请输入有效的视频链接或本地路径', 'error');
         return;
       }
-      const session = buildDirectPlaySession(params);
-      openUnifiedAndPlay(session, params.meta);
+      const session = buildDirectPlaySession({ ...params, url: clean });
+      openUnifiedAndPlay(session, {
+        ...params.meta,
+        title: params.title || params.meta?.title || session.title,
+        sourceKind: session.sourceKind,
+        sourceName: session.sourceName,
+        autoStart: params.meta?.autoStart ?? true,
+      });
     },
     [openUnifiedAndPlay, showToast]
   );
@@ -915,12 +784,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       startTopProgress();
       try {
-        const info = await api.quarkOpenShare(shareUrl, passcode, meta?.title);
-        const unified = quarkSessionToUnified(info, meta);
-        setSessionCache((prev) => ({ ...prev, [info.id]: info }));
+        const unified = await api.quarkOpenShareUnified(shareUrl, passcode, meta?.title);
         openUnifiedAndPlay(unified, {
           ...meta,
-          title: meta?.title || info.title,
+          title: meta?.title || unified.title,
           autoStart: meta?.autoStart ?? true,
         });
       } catch (e) {
@@ -1019,7 +886,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return;
         }
       }
-      const cached = unifiedSessionCacheRef.current[rec.id];
+      const cached = sessionMapRef.current.get(rec.id);
       if (cached) {
         openUnifiedAndPlay(cached, meta);
         return;
@@ -1088,6 +955,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const reloadAllData = useCallback(async () => {
+    snapshotMapRef.current.clear();
+    sessionMapRef.current.clear();
+    danmakuMapRef.current.clear();
     if (!isTauriRuntime()) return;
     try {
       const fresh = await api.getSettings();
@@ -1104,11 +974,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [refreshFavorites, refreshPlayRecords, refreshSourceMeta, refreshUnreadNotifications]);
 
   const dispatchDeepLinkAction = useCallback(
-    async (act: { action: string; url?: string | null; query?: string | null; route?: string | null; title?: string | null }) => {
+    async (act: {
+      action: string;
+      url?: string | null;
+      query?: string | null;
+      route?: string | null;
+      title?: string | null;
+    }) => {
       if (act.action === 'play' && act.url) {
         const nd = detectNetdiskLinkLocal(act.url);
         if (nd) {
-          await openNetdiskAndPlay(nd.url, nd.passcode, { title: act.title || undefined, autoStart: true }, nd.provider);
+          await openNetdiskAndPlay(
+            nd.url,
+            nd.passcode,
+            { title: act.title || undefined, autoStart: true },
+            nd.provider
+          );
         } else {
           openDirectUrlAndPlay({
             url: act.url,
@@ -1123,7 +1004,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return true;
       }
       if (act.action === 'open' && act.route) {
-        const target = parseRoute(act.route.startsWith('#') ? act.route : `#${act.route.startsWith('/') ? '' : '/'}${act.route}`);
+        const target = parseRoute(
+          act.route.startsWith('#')
+            ? act.route
+            : `#${act.route.startsWith('/') ? '' : '/'}${act.route}`
+        );
         navigate(target);
         return true;
       }
@@ -1142,7 +1027,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [dispatchDeepLinkAction]
   );
 
-  // Consume any prismplay:// CLI argument passed when launching the desktop app
   useEffect(() => {
     if (!settingsLoaded || !isTauriRuntime()) return;
     api
@@ -1163,12 +1047,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         await refreshFavorites();
         showToast(`已取消收藏「${item.title}」`, 'info');
         return false;
-      } else {
-        await api.saveFavorite({ ...item, addedAt: Math.floor(Date.now() / 1000) });
-        await refreshFavorites();
-        showToast(`已收藏「${item.title}」`, 'success');
-        return true;
       }
+      await api.saveFavorite({ ...item, addedAt: Math.floor(Date.now() / 1000) });
+      await refreshFavorites();
+      showToast(`已收藏「${item.title}」`, 'success');
+      return true;
     },
     [favoriteKeys, refreshFavorites, showToast]
   );
@@ -1203,18 +1086,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       reloadAllData,
       mpvDetect,
       refreshMpvDetect,
-      proxyPort: proxyStats.port,
+      proxyPort,
       playRecords,
       refreshPlayRecords,
       favorites,
       favoriteKeys,
       refreshFavorites,
       toggleFavorite,
-      sessionCache,
-      putSessionCache,
-      unifiedSessionCache,
+      getUnifiedSession,
       putUnifiedSession,
-      danmakuCache,
+      getDanmakuCache,
       putDanmakuCache,
       openQuarkAndPlay,
       openNetdiskAndPlay,
@@ -1227,15 +1108,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       openPlayRecord,
       activePlayMeta,
       setActivePlayMeta,
-      videoCutout,
       setVideoCutout,
       playBackdropUrl,
       setPlayBackdropUrl,
       hideNavigation,
       setHideNavigation,
-      toasts,
       showToast,
-      dismissToast,
       reportGlobalError,
     }),
     [
@@ -1265,18 +1143,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       reloadAllData,
       mpvDetect,
       refreshMpvDetect,
-      proxyStats.port,
+      proxyPort,
       playRecords,
       refreshPlayRecords,
       favorites,
       favoriteKeys,
       refreshFavorites,
       toggleFavorite,
-      sessionCache,
-      putSessionCache,
-      unifiedSessionCache,
+      getUnifiedSession,
       putUnifiedSession,
-      danmakuCache,
+      getDanmakuCache,
       putDanmakuCache,
       openQuarkAndPlay,
       openNetdiskAndPlay,
@@ -1288,35 +1164,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       openDirectUrlAndPlay,
       openPlayRecord,
       activePlayMeta,
-      videoCutout,
+      setVideoCutout,
       playBackdropUrl,
       hideNavigation,
-      toasts,
       showToast,
-      dismissToast,
       reportGlobalError,
     ]
   );
 
   return (
     <AppContext.Provider value={value}>
-      <ProxyStatsContext.Provider value={proxyStats}>
-        <MpvStateContext.Provider value={mpvState}>{children}</MpvStateContext.Provider>
-      </ProxyStatsContext.Provider>
+      <PlayerTelemetryProvider
+        mpvStateRef={mpvStateRef}
+        onProxyPortChange={handleProxyPortChange}
+      >
+        {children}
+      </PlayerTelemetryProvider>
     </AppContext.Provider>
   );
 };
+
+export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => (
+  <ToastProvider>
+    <PlayerViewportProvider>
+      <DownloadStoreProvider>
+        <AppInnerProvider>{children}</AppInnerProvider>
+      </DownloadStoreProvider>
+    </PlayerViewportProvider>
+  </ToastProvider>
+);
 
 export function useApp(): AppContextValue {
   const ctx = useContext(AppContext);
   if (!ctx) throw new Error('useApp must be used inside AppProvider');
   return ctx;
-}
-
-export function useMpvState(): MpvState {
-  return useContext(MpvStateContext);
-}
-
-export function useProxyStats(): ProxyStats {
-  return useContext(ProxyStatsContext);
 }

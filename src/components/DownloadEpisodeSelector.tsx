@@ -2,7 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, CheckSquare, Download, Loader2, Square, X } from 'lucide-react';
 import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
-import { getActiveEpisodes, getActiveLine, isQuarkSession } from '@/lib/session';
+import { resolveEpisodePlayTarget } from '@/lib/episodeResolver';
+import { getActiveEpisodes, getActiveLine } from '@/lib/session';
 import { useApp } from '@/store/appStore';
 import type { EnqueueDownloadItem, UnifiedPlaySession } from '@/types';
 
@@ -77,68 +78,29 @@ export const DownloadEpisodeSelector: React.FC<DownloadEpisodeSelectorProps> = (
       for (const idx of indices) {
         const ep = episodes[idx];
         if (!ep) continue;
-        let url = ep.url?.trim() || '';
-        let headers = ep.headers || line?.headers || session.headers || null;
-        let taskType: 'm3u8' | 'direct' | 'netdisk' | undefined;
-
         try {
-          if (isQuarkSession(session)) {
-            const quals = await api.quarkGetEpisodeQualities(session.id, idx);
-            const best = quals[0];
-            if (!best?.url) throw new Error('无夸克直链');
-            url = best.url;
-            taskType = 'netdisk';
-          } else if (session.sourceKind.startsWith('netdisk:') || session.id.startsWith('nd_')) {
-            const res = await api.netdiskResolveEpisodeUrl(session.id, idx);
-            url = res.url;
-            headers = res.headers ?? headers;
-            taskType = url.toLowerCase().includes('.m3u8') ? 'm3u8' : 'netdisk';
-          } else if (session.sourceKind === 'script' && ep.needResolve) {
-            const rawKey = line?.sourceKey || session.sourceKey || '';
-            const rest = rawKey.startsWith('script:') ? rawKey.slice(7) : rawKey;
-            const sep = rest.indexOf(':');
-            const scriptKey = sep >= 0 ? rest.slice(0, sep) : rest;
-            const subId = ep.folderPath || (sep >= 0 ? rest.slice(sep + 1) : '') || 'default';
-            const res = await api.scriptsResolvePlayUrl({
-              scriptKey,
-              sourceId: subId,
-              episodeIndex: idx,
-              playUrl: ep.rawFid || url,
-            });
-            url = res.url;
-          } else if (session.sourceKind === 'tvbox' && ep.needResolve) {
-            const siteKey = session.sourceKey.replace(/^tvbox:/, '');
-            const flag = ep.folderPath || line?.remarks || line?.name || '';
-            const res = await api.tvboxResolvePlay({
-              siteKey,
-              flag,
-              episodeId: ep.rawFid || url,
-            });
-            url = res.relayUrl || res.url;
-          }
+          const resolved = await resolveEpisodePlayTarget({
+            session,
+            line,
+            episode: ep,
+            episodeIndex: idx,
+          });
+          items.push({
+            sessionId: session.id,
+            sourceKey: line?.sourceKey || session.sourceKey || '',
+            sourceName: session.sourceName || '',
+            title: displayTitle,
+            episodeIndex: idx,
+            episodeName: ep.displayTitle || ep.name || `第 ${idx + 1} 集`,
+            poster: poster || session.poster || '',
+            url: resolved.url,
+            taskType: resolved.taskType,
+            headers: resolved.headers,
+            remuxMp4,
+          });
         } catch {
           failedResolve += 1;
-          continue;
         }
-
-        if (!url) {
-          failedResolve += 1;
-          continue;
-        }
-
-        items.push({
-          sessionId: session.id,
-          sourceKey: line?.sourceKey || session.sourceKey || '',
-          sourceName: session.sourceName || '',
-          title: displayTitle,
-          episodeIndex: idx,
-          episodeName: ep.displayTitle || ep.name || `第 ${idx + 1} 集`,
-          poster: poster || session.poster || '',
-          url,
-          taskType,
-          headers,
-          remuxMp4,
-        });
       }
 
       if (items.length === 0) {

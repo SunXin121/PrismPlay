@@ -18,6 +18,7 @@ import { VideoCard } from '@/components/VideoCard';
 import { api, buildLocalProxyImageUrl, buildSmartPosterUrl, getErrorMessage } from '@/lib/api';
 import { formatDuration, formatRelativeTime } from '@/lib/format';
 import { getSourceBadgeLabel } from '@/lib/session';
+import { routeFavoriteItem } from '@/lib/vodMapper';
 import { useApp } from '@/store/appStore';
 
 type LibraryFilter = 'all' | 'vod' | 'anime' | 'duanju' | 'live' | 'updated' | 'completed' | 'invalid';
@@ -558,86 +559,12 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ initialTab = 'favorite
                     toggleSelectKey(fav.key);
                     return;
                   }
-                  if (isCompositeSource) {
-                    const sourceKey = fav.key.slice(0, plusIdx);
-                    const itemId = fav.key.slice(plusIdx + 1);
-                    void openSourceItemAndPlay({
-                      id: itemId,
-                      title: fav.title,
-                      poster: fav.poster,
-                      year: fav.year,
-                      desc: '',
-                      typeName: '',
-                      vodClass: '',
-                      vodRemarks: fav.vodRemarks || '',
-                      rating: fav.voteAverage,
-                      source: sourceKey,
-                      sourceName: fav.sourceName || sourceKey,
-                      sourceKind: fav.source || fav.itemType || 'cms',
-                      proxyMode: false,
-                      episodeCount: fav.totalEpisodes || 1,
-                      playGroups: [],
-                      episodes: [],
-                      episodesTitles: [],
-                    });
-                  } else if (fav.itemType === 'quark' && fav.shareUrl) {
-                    void openQuarkAndPlay(fav.shareUrl, fav.passcode || '', {
-                      title: fav.title,
-                      poster: fav.poster,
-                      year: fav.year,
-                      tmdbId: fav.tmdbId,
-                      mediaType: fav.mediaType,
-                    });
-                  } else if (isDoubanFav) {
-                    const doubanId = fav.key.replace(/^douban:/, '').trim();
-                    navigate({
-                      name: 'detail',
-                      mediaType: fav.mediaType === 'tv' ? 'tv' : 'movie',
-                      doubanId: doubanId || undefined,
-                      title: fav.title,
-                      seed: {
-                        title: fav.title,
-                        posterPath: fav.poster,
-                        releaseDate: fav.year,
-                        voteAverage: fav.voteAverage,
-                      },
-                    });
-                  } else if (isBangumiFav) {
-                    const bgmId = Number(fav.key.replace(/^bgm:/, ''));
-                    navigate({
-                      name: 'detail',
-                      mediaType: 'tv',
-                      bangumiId: Number.isFinite(bgmId) && bgmId > 0 ? bgmId : undefined,
-                      title: fav.title,
-                      seed: {
-                        title: fav.title,
-                        posterPath: fav.poster,
-                        releaseDate: fav.year,
-                        voteAverage: fav.voteAverage,
-                      },
-                    });
-                  } else if (fav.tmdbId && fav.itemType === 'tmdb') {
-                    navigate({
-                      name: 'detail',
-                      mediaType: fav.mediaType === 'tv' ? 'tv' : 'movie',
-                      id: fav.tmdbId,
-                    });
-                  } else if (fav.shareUrl) {
-                    openDirectUrlAndPlay({
-                      url: fav.shareUrl,
-                      title: fav.title,
-                      isLive: fav.origin === 'live',
-                      sourceKind: fav.source || fav.itemType,
-                      sourceName: fav.sourceName || undefined,
-                      meta: {
-                        title: fav.title,
-                        poster: fav.poster,
-                        year: fav.year,
-                        tmdbId: fav.tmdbId,
-                        mediaType: fav.mediaType,
-                      },
-                    });
-                  }
+                  routeFavoriteItem(fav, {
+                    navigate,
+                    openSourceItemAndPlay,
+                    openQuarkAndPlay,
+                    openDirectUrlAndPlay,
+                  });
                 }}
               />
               </div>

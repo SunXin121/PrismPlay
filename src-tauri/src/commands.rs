@@ -5,9 +5,9 @@ use crate::models::{
     DanmakuLoadedInfo, DanmakuMatchItem, DanmakuMemoryRecord, DanmakuSettings, DatabaseInfo,
     EmbeddedViewportRect, EpisodeFilterConfig, EpisodeTitleCorrection, FavoriteItem,
     MpvDetectInfo, MpvPlayMediaRequest, MpvPlayMediaResponse, MpvState, PansouSearchResult,
-    PlayRecord, ProxyStats, QuarkPlayUrlItem, QuarkSessionInfo, QuarkTransferResult,
-    SavedQuarkFileRecord, ScheduledTaskInfo, ScheduledTaskLogEntry, ScheduledTaskTriggerResult,
-    SkipConfig, TmdbDetail, TmdbEpisode, TmdbPagedResult, UnifiedPlaySession,
+    PlayRecord, ProxyStats, QuarkPlayUrlItem, QuarkTransferResult, SavedQuarkFileRecord,
+    ScheduledTaskInfo, ScheduledTaskLogEntry, ScheduledTaskTriggerResult, SkipConfig, TmdbDetail,
+    TmdbEpisode, TmdbPagedResult, UnifiedPlaySession,
 };
 use crate::playback::{launch_media_on_mpv, MediaLaunchSpec, ProxyRouting};
 use crate::quark::assert_cookie_safe;
@@ -108,38 +108,6 @@ pub async fn quark_get_session_unified(
 #[tauri::command]
 pub async fn quark_validate_cookie(state: State<'_, AppState>, cookie: String) -> AppResult<String> {
     state.quark.validate_cookie(&cookie).await
-}
-
-#[tauri::command]
-pub async fn quark_open_share(
-    state: State<'_, AppState>,
-    share_url: String,
-    passcode: Option<String>,
-    title: Option<String>,
-) -> AppResult<QuarkSessionInfo> {
-    let settings = state.db.load_settings()?;
-    state
-        .quark
-        .open_share_session(
-            &settings.quark.cookie,
-            &share_url,
-            passcode.as_deref().unwrap_or(""),
-            title.as_deref(),
-        )
-        .await
-}
-
-#[tauri::command]
-pub async fn quark_get_session(
-    state: State<'_, AppState>,
-    session_id: String,
-) -> AppResult<QuarkSessionInfo> {
-    let settings = state.db.load_settings()?;
-    let session = state
-        .quark
-        .resolve_session(&session_id, &settings.quark.cookie)
-        .await?;
-    Ok(session.to_info())
 }
 
 #[tauri::command]

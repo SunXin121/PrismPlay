@@ -14,7 +14,9 @@ import { BatchActionBar } from '@/components/BatchActionBar';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { EmbeddedPlayerOverlay } from '@/components/EmbeddedPlayerOverlay';
 import { Select } from '@/components/Select';
+import { useImmersivePlayer } from '@/hooks/useImmersivePlayer';
 import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
+import { buildLivePlayRecord } from '@/lib/playRecordService';
 import { useApp, useMpvState, useProxyStats } from '@/store/appStore';
 import type { WebLiveSourceRecord, WebLiveStreamInfo } from '@/types';
 
@@ -39,6 +41,8 @@ const PLATFORM_STYLE: Record<string, string> = {
 /** Phase 5 (T5.5): Huya / Bilibili / Douyin WebLive aggregator & inline mpv player. */
 export const WebLivePage: React.FC<WebLivePageProps> = ({ initialPlatform, initialRoomId }) => {
   const {
+    settings,
+    refreshPlayRecords,
     navigate,
     sidebarCollapsed,
     setHideNavigation,
@@ -67,21 +71,12 @@ export const WebLivePage: React.FC<WebLivePageProps> = ({ initialPlatform, initi
 
   const sessionId = activeInfo ? `weblive:${activeInfo.platform}:${activeInfo.roomId}` : '';
 
-  useEffect(() => {
-    const immersive = isFullscreen || isWebFullscreen;
-    setHideNavigation(immersive);
-    document.documentElement.classList.toggle('prism-immersive', immersive);
-    return () => {
-      setHideNavigation(false);
-      document.documentElement.classList.remove('prism-immersive');
-    };
-  }, [isFullscreen, isWebFullscreen, setHideNavigation]);
-
-  useEffect(() => {
-    return () => {
-      if (isTauriRuntime()) void api.mpvStop().catch(() => {});
-    };
-  }, []);
+  useImmersivePlayer({
+    immersive: isFullscreen || isWebFullscreen,
+    ownedSessionId: sessionId,
+    activeMpvSessionId: mpvState.sessionId,
+    setHideNavigation,
+  });
 
   const loadRooms = useCallback(async () => {
     if (!isTauriRuntime()) return;
@@ -160,6 +155,24 @@ export const WebLivePage: React.FC<WebLivePageProps> = ({ initialPlatform, initi
         if (res.fallbackNotice) {
           showToast(res.fallbackNotice, 'info');
         }
+        if (settings.site.saveLivePlayRecords) {
+          void api
+            .savePlayRecord(
+              buildLivePlayRecord({
+                id: `weblive:${info.platform}:${info.roomId}`,
+                title: title || `${info.platform.toUpperCase()} #${info.roomId}`,
+                streamUrl: picked.url,
+                poster: info.cover || info.avatar || '',
+                lineName: picked.label || '原画',
+                totalLines: info.qualities.length,
+                qualityLabel: picked.label || '原画',
+                sourceKind: 'weblive',
+                sourceName: info.platform.toUpperCase(),
+              })
+            )
+            .then(() => refreshPlayRecords())
+            .catch(() => {});
+        }
       } catch (e) {
         const msg = getErrorMessage(e, '解析直播流失败');
         setLaunchError(msg);
@@ -168,7 +181,7 @@ export const WebLivePage: React.FC<WebLivePageProps> = ({ initialPlatform, initi
         setLaunching(false);
       }
     },
-    [showToast]
+    [refreshPlayRecords, settings.site.saveLivePlayRecords, showToast]
   );
 
   useEffect(() => {
@@ -475,8 +488,12 @@ export const WebLivePage: React.FC<WebLivePageProps> = ({ initialPlatform, initi
                 })) || []
               }
               activeQuality={activeInfo?.qualities[activeQualityIdx]?.label || '原画'}
-              audioTracks={[]}
-              subtitleTracks={[]}
+              audioTracks={
+                isCurrentMpv ? mpvState.tracks.filter((t) => t.trackType === 'audio') : []
+              }
+              subtitleTracks={
+                isCurrentMpv ? mpvState.tracks.filter((t) => t.trackType === 'sub') : []
+              }
               shareSubtitles={[]}
               loadingSubFid={null}
               danmakuInfo={null}

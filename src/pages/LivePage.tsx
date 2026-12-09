@@ -12,8 +12,10 @@ import {
 } from 'lucide-react';
 import { EmbeddedPlayerOverlay } from '@/components/EmbeddedPlayerOverlay';
 import { Select } from '@/components/Select';
+import { useImmersivePlayer } from '@/hooks/useImmersivePlayer';
 import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
 import { formatSpeed } from '@/lib/format';
+import { buildLivePlayRecord } from '@/lib/playRecordService';
 import { useApp, useMpvState, useProxyStats } from '@/store/appStore';
 import type {
   EpgChannelSchedule,
@@ -68,23 +70,12 @@ export const LivePage: React.FC<LivePageProps> = ({ initialSourceKey, initialCha
     ? `live:${activeSourceKey}:${activeChannel.key}`
     : `live:${activeSourceKey}`;
 
-  useEffect(() => {
-    const immersive = isFullscreen || isWebFullscreen;
-    setHideNavigation(immersive);
-    document.documentElement.classList.toggle('prism-immersive', immersive);
-    return () => {
-      setHideNavigation(false);
-      document.documentElement.classList.remove('prism-immersive');
-    };
-  }, [isFullscreen, isWebFullscreen, setHideNavigation]);
-
-  useEffect(() => {
-    return () => {
-      if (isTauriRuntime()) {
-        void api.mpvStop().catch(() => {});
-      }
-    };
-  }, []);
+  useImmersivePlayer({
+    immersive: isFullscreen || isWebFullscreen,
+    ownedSessionId: sessionId,
+    activeMpvSessionId: mpvState.sessionId,
+    setHideNavigation,
+  });
 
   const loadSources = useCallback(async () => {
     if (!isTauriRuntime()) {
@@ -174,29 +165,18 @@ export const LivePage: React.FC<LivePageProps> = ({ initialSourceKey, initialCha
         }
         if (settings.site.saveLivePlayRecords) {
           void api
-            .savePlayRecord({
-              id: sid,
-              title: ch.name,
-              shareUrl: line.url,
-              passcode: '',
-              poster: ch.logo || '',
-              backdrop: '',
-              year: '',
-              episodeIndex: 0,
-              episodeName: line.label,
-              totalEpisodes: ch.lines.length,
-              positionSec: 0,
-              durationSec: 0,
-              quality: '直播',
-              updatedAt: Math.floor(Date.now() / 1000),
-              source: 'live',
-              sourceName: activeSource?.name || 'IPTV',
-              origin: 'live',
-              searchTitle: ch.name,
-              isAnime: false,
-              isDuanju: false,
-              line: line.label,
-            })
+            .savePlayRecord(
+              buildLivePlayRecord({
+                id: sid,
+                title: ch.name,
+                streamUrl: line.url,
+                poster: ch.logo || '',
+                lineName: line.label,
+                totalLines: ch.lines.length,
+                sourceKind: 'live',
+                sourceName: activeSource?.name || 'IPTV',
+              })
+            )
             .then(() => refreshPlayRecords())
             .catch(() => {});
         }

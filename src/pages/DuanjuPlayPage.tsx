@@ -12,7 +12,9 @@ import {
 } from 'lucide-react';
 import { Drawer } from '@/components/Drawer';
 import { EmbeddedPlayerOverlay } from '@/components/EmbeddedPlayerOverlay';
+import { useImmersivePlayer } from '@/hooks/useImmersivePlayer';
 import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
+import { buildSessionPlayRecord } from '@/lib/playRecordService';
 import { getActiveEpisodes } from '@/lib/session';
 import { useApp, useMpvState, useProxyStats } from '@/store/appStore';
 import type { UnifiedPlaySession } from '@/types';
@@ -40,7 +42,9 @@ export const DuanjuPlayPage: React.FC<DuanjuPlayPageProps> = ({
   const {
     favoriteKeys,
     toggleFavorite,
+    playRecords,
     refreshPlayRecords,
+    putUnifiedSession,
     openUnifiedAndPlay,
     goBack,
     setHideNavigation,
@@ -65,19 +69,49 @@ export const DuanjuPlayPage: React.FC<DuanjuPlayPageProps> = ({
   const touchStartYRef = useRef<number | null>(null);
   const autoAdvancedEpRef = useRef<number>(-1);
   const startedRef = useRef(false);
+  const sessionRef = useRef<UnifiedPlaySession | null>(session);
+  sessionRef.current = session;
+  const activeLineIdRef = useRef(activeLineId);
+  activeLineIdRef.current = activeLineId;
+  const episodeIndexRef = useRef(episodeIndex);
+  episodeIndexRef.current = episodeIndex;
+  const mpvStateRef = useRef(mpvState);
+  mpvStateRef.current = mpvState;
+  const playRecordsRef = useRef(playRecords);
+  playRecordsRef.current = playRecords;
 
-  useEffect(() => {
-    setHideNavigation(true);
-    document.documentElement.classList.add('prism-immersive');
-    return () => {
-      setHideNavigation(false);
-      document.documentElement.classList.remove('prism-immersive');
-      if (isTauriRuntime()) void api.mpvStop().catch(() => {});
-    };
-  }, [setHideNavigation]);
+  const flushCurrentProgress = useCallback(() => {
+    if (!isTauriRuntime()) return;
+    const sess = sessionRef.current;
+    const st = mpvStateRef.current;
+    if (!sess || !st.running || st.sessionId !== sess.id || st.timePos < 1) return;
+    const existing = playRecordsRef.current.find((r) => r.id === sess.id);
+    const rec = buildSessionPlayRecord({
+      session: { ...sess, isDuanju: true },
+      episodeIndex: st.episodeIndex ?? episodeIndexRef.current,
+      positionSec: st.timePos,
+      durationSec: st.duration,
+      lineId: activeLineIdRef.current,
+      meta: { poster: sess.poster || initialPoster },
+      existingRecord: existing,
+    });
+    void api
+      .savePlayRecord(rec)
+      .then(() => refreshPlayRecords())
+      .catch(() => {});
+  }, [initialPoster, refreshPlayRecords]);
+
+  useImmersivePlayer({
+    immersive: true,
+    ownedSessionId: session?.id || `${sourceKey}+${itemId}`,
+    activeMpvSessionId: mpvState.sessionId,
+    setHideNavigation,
+    onUnmountFlush: flushCurrentProgress,
+  });
 
   useEffect(() => {
     if (initialSession) {
+      putUnifiedSession(initialSession);
       setSession(initialSession);
       setActiveLineId(initialSession.activeLineId);
       setLoadingSession(false);
@@ -90,6 +124,7 @@ export const DuanjuPlayPage: React.FC<DuanjuPlayPageProps> = ({
       .duanjuGetSession(sourceKey, itemId)
       .then((s) => {
         if (cancelled) return;
+        putUnifiedSession(s);
         setSession(s);
         setActiveLineId(s.activeLineId);
       })
@@ -102,7 +137,7 @@ export const DuanjuPlayPage: React.FC<DuanjuPlayPageProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [initialSession, itemId, showToast, sourceKey]);
+  }, [initialSession, itemId, putUnifiedSession, showToast, sourceKey]);
 
   const episodes = useMemo(
     () => (session ? getActiveEpisodes(session, activeLineId) : []),
@@ -122,6 +157,7 @@ export const DuanjuPlayPage: React.FC<DuanjuPlayPageProps> = ({
       const ep = eps[idx];
       const epUrl = ep?.url?.trim() || '';
       if (!ep || !epUrl) return;
+      flushCurrentProgress();
       setEpisodeIndex(idx);
       setLaunching(true);
       setLaunchError(null);
@@ -148,31 +184,21 @@ export const DuanjuPlayPage: React.FC<DuanjuPlayPageProps> = ({
           void api.playerPrefetchStream(nextEp.url, nextEp.headers ?? null).catch(() => {});
         }
 
-        // Persist as isDuanju = true play record
+        // Persist as isDuanju = true play record preserving existing episode progress map
+        const existing = playRecordsRef.current.find((r) => r.id === session.id);
         void api
-          .savePlayRecord({
-            id: session.id,
-            title: session.title,
-            shareUrl: epUrl,
-            passcode: '',
-            poster: session.poster || poster,
-            backdrop: session.backdrop || '',
-            year: session.year || '',
-            episodeIndex: idx,
-            episodeName: ep.displayTitle || ep.name || `第 ${idx + 1} 集`,
-            totalEpisodes: Math.max(1, eps.length),
-            positionSec: 0,
-            durationSec: 0,
-            quality: res.activeQuality || '直链',
-            updatedAt: Math.floor(Date.now() / 1000),
-            source: 'cms',
-            sourceName: session.sourceName,
-            origin: 'vod',
-            searchTitle: session.title,
-            isAnime: false,
-            isDuanju: true,
-            line: session.lines.find((l) => l.id === activeLineId)?.name || '',
-          })
+          .savePlayRecord(
+            buildSessionPlayRecord({
+              session: { ...session, isDuanju: true },
+              episodeIndex: idx,
+              positionSec: 0,
+              durationSec: 0,
+              lineId: activeLineId,
+              quality: res.activeQuality || '直链',
+              meta: { poster: session.poster || poster },
+              existingRecord: existing,
+            })
+          )
           .then(() => refreshPlayRecords())
           .catch(() => {});
       } catch (e) {
@@ -183,7 +209,7 @@ export const DuanjuPlayPage: React.FC<DuanjuPlayPageProps> = ({
         setLaunching(false);
       }
     },
-    [activeLineId, poster, refreshPlayRecords, session, showToast]
+    [activeLineId, flushCurrentProgress, poster, refreshPlayRecords, session, showToast]
   );
 
   useEffect(() => {

@@ -21,13 +21,8 @@ import {
 import { BatchActionBar } from '@/components/BatchActionBar';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
+import { autoMatchAndLoadDanmaku } from '@/lib/danmakuService';
 import { pickOpenFile, pickSaveFile } from '@/lib/tauri';
-import {
-  buildMatchFileNames,
-  cleanMediaTitle,
-  pickBestDanmakuAnime,
-  pickBestDanmakuEpisode,
-} from '@/lib/danmakuMatch';
 import { stripDanmakuSource } from '@/lib/format';
 import { useApp, useMpvState } from '@/store/appStore';
 import type {
@@ -121,16 +116,15 @@ export const DanmakuPanel: React.FC<DanmakuPanelProps> = ({
 
   const handleExportFilters = async () => {
     try {
-      const json = await api.danmakuExportFilters();
-      await navigator.clipboard?.writeText(json).catch(() => {});
       const outPath = await pickSaveFile({
         title: '导出弹幕过滤规则',
         defaultPath: 'danmaku-filters.json',
         filters: [{ name: 'JSON', extensions: ['json'] }],
       }).catch(() => null);
+      const json = await api.danmakuExportFilters(outPath || undefined);
+      await navigator.clipboard?.writeText(json).catch(() => {});
       if (outPath) {
-        // Also copied to clipboard for immediate pasting
-        showToast('已复制过滤规则 JSON 到剪贴板', 'success');
+        showToast(`已导出过滤规则至 ${outPath}（并已复制到剪贴板）`, 'success');
       } else {
         showToast('已复制过滤规则 JSON 到剪贴板', 'success');
       }
@@ -252,59 +246,43 @@ export const DanmakuPanel: React.FC<DanmakuPanelProps> = ({
   const handleAutoMatch = async () => {
     setMatching(true);
     try {
-      const candidates = buildMatchFileNames({
+      const outcome = await autoMatchAndLoadDanmaku({
+        mediaKey,
         fileName,
         title,
+        year,
         season: seasonNumber,
         episode: episodeNumber,
         episodeIndex,
         totalFiles,
       });
-      for (const candidateName of candidates) {
-        try {
-          const matches = await api.danmakuMatch(candidateName);
-          if (matches.length > 0) {
-            const best = matches[0];
-            await handleLoadEpisode(
-              { episodeId: best.episodeId, episodeTitle: best.episodeTitle },
-              best.animeId,
-              best.animeTitle
-            );
-            return;
-          }
-        } catch {
-          // Fall through to next candidate / keyword search
+      if (outcome.kind === 'loaded') {
+        if (outcome.animes) setAnimes(outcome.animes);
+        if (outcome.selectedAnime) setSelectedAnime(outcome.selectedAnime);
+        if (outcome.episodes) setEpisodes(outcome.episodes);
+        onLoaded(outcome.loaded);
+        if (outcome.loaded.renderedCount > 0) {
+          showToast(
+            `已加载 ${outcome.loaded.renderedCount} 条弹幕${outcome.loaded.fromCache ? '（命中缓存）' : ''}`,
+            'success'
+          );
+        } else {
+          showToast(
+            `该分集暂无可显示的弹幕（原始 ${outcome.loaded.totalCount}，过滤后 ${outcome.loaded.filteredCount}）`,
+            'info'
+          );
         }
+        return;
       }
-
-      // Fallback: search by cleaned title and auto-load confident match
-      const query = cleanMediaTitle(title || fileName) || title || fileName;
-      const list = await api.danmakuSearch(query);
-      setAnimes(list);
-      if (list.length > 0) {
-        const confident = pickBestDanmakuAnime(list, query, { year, totalFiles });
-        const pickedAnime = confident || list[0];
-        setSelectedAnime(pickedAnime);
-        setLoadingEpisodes(true);
-        try {
-          const epRes = await api.danmakuGetEpisodes(pickedAnime.animeId);
-          setEpisodes(epRes.episodes);
-          if (confident) {
-            const targetEp = pickBestDanmakuEpisode(
-              epRes.episodes,
-              episodeNumber,
-              episodeIndex,
-              totalFiles
-            );
-            if (targetEp) {
-              await handleLoadEpisode(targetEp, confident.animeId, confident.animeTitle);
-              return;
-            }
-          }
-        } finally {
-          setLoadingEpisodes(false);
-        }
+      if (outcome.kind === 'candidates') {
+        setAnimes(outcome.animes);
+        setSelectedAnime(outcome.selectedAnime);
+        setEpisodes(outcome.episodes);
         showToast('已列出搜索候选，请手动点选对应分集', 'info');
+        return;
+      }
+      if (outcome.kind === 'empty' && outcome.lastError) {
+        showToast(getErrorMessage(outcome.lastError, '自动匹配弹幕失败'), 'error');
       } else {
         showToast('未匹配到弹幕，请尝试简化关键词手动搜索', 'info');
       }

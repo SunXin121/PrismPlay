@@ -2,8 +2,13 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Loader2, RefreshCw, Settings, Smartphone } from 'lucide-react';
 import { ScrollableRow } from '@/components/ScrollableRow';
 import { VideoCard } from '@/components/VideoCard';
-import { api, buildLocalProxyImageUrl, getErrorMessage, isTauriRuntime } from '@/lib/api';
+import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
 import { getRouteSnapshotKey } from '@/lib/router';
+import {
+  buildCmsFallbackPosterUrl,
+  cmsItemToFavoriteInput,
+  getCmsFavoriteKey,
+} from '@/lib/vodMapper';
 import { useApp } from '@/store/appStore';
 import type { CmsVideoItem, DuanjuSourceInfo } from '@/types';
 
@@ -135,36 +140,19 @@ export const DuanjuPage: React.FC<DuanjuPageProps> = ({ initialSourceKey }) => {
   );
 
   const renderCard = (item: CmsVideoItem) => {
-    const favKey = `${item.source}+${item.id}`;
-    const fallback =
-      item.poster && proxyPort && !item.poster.startsWith('http://127.0.0.1:')
-        ? buildLocalProxyImageUrl(item.poster, proxyPort, item.source)
-        : undefined;
+    const favKey = getCmsFavoriteKey(item);
     return (
       <VideoCard
         key={favKey}
         title={item.title}
         posterUrl={item.poster}
-        fallbackPosterUrl={fallback}
+        fallbackPosterUrl={buildCmsFallbackPosterUrl(item.poster, proxyPort, item.source)}
         year={item.year}
         badge={item.vodRemarks || (item.episodeCount > 1 ? `${item.episodeCount}集` : '短剧')}
         subText={item.sourceName}
         isFavorited={favoriteKeys.has(favKey)}
         onToggleFavorite={() =>
-          void toggleFavorite({
-            key: favKey,
-            itemType: 'cms',
-            title: item.title,
-            poster: item.poster,
-            year: item.year,
-            voteAverage: item.rating || 0,
-            totalEpisodes: item.episodeCount || 1,
-            source: 'cms',
-            sourceName: item.sourceName,
-            origin: 'vod',
-            searchTitle: item.title,
-            vodRemarks: item.vodRemarks,
-          })
+          void toggleFavorite(cmsItemToFavoriteInput(item, { itemType: 'cms', source: 'cms' }))
         }
         onClick={() => void openDuanjuAndPlay(item)}
       />

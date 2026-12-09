@@ -4,11 +4,15 @@ import { CapsuleSwitch } from '@/components/CapsuleSwitch';
 import { VideoCard } from '@/components/VideoCard';
 import {
   api,
-  buildLocalProxyImageUrl,
   getErrorMessage,
   isTauriRuntime,
 } from '@/lib/api';
 import { getRouteSnapshotKey } from '@/lib/router';
+import {
+  buildCmsFallbackPosterUrl,
+  cmsItemToFavoriteInput,
+  getCmsFavoriteKey,
+} from '@/lib/vodMapper';
 import { useApp } from '@/store/appStore';
 import type { CmsVideoItem, SourceScriptSummary } from '@/types';
 
@@ -330,13 +334,8 @@ export const AdvancedRecommendationPage: React.FC<AdvancedRecommendationPageProp
             <>
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-7 gap-4">
                 {items.map((item) => {
-                  const favKey = `${item.source}+${item.id}`;
-                  const fallback =
-                    item.poster &&
-                    proxyPort &&
-                    !item.poster.startsWith('http://127.0.0.1:')
-                      ? buildLocalProxyImageUrl(item.poster, proxyPort, item.source)
-                      : undefined;
+                  const favKey = getCmsFavoriteKey(item);
+                  const fallback = buildCmsFallbackPosterUrl(item.poster, proxyPort, item.source);
                   return (
                     <VideoCard
                       key={favKey}
@@ -353,20 +352,13 @@ export const AdvancedRecommendationPage: React.FC<AdvancedRecommendationPageProp
                       }
                       isFavorited={favoriteKeys.has(favKey)}
                       onToggleFavorite={() =>
-                        void toggleFavorite({
-                          key: favKey,
-                          itemType: 'script',
-                          title: item.title,
-                          poster: item.poster,
-                          year: item.year,
-                          voteAverage: item.rating || 0,
-                          totalEpisodes: item.episodeCount || 1,
-                          source: 'script',
-                          sourceName: item.sourceName || activeScript?.name || '',
-                          origin: 'vod',
-                          searchTitle: item.title,
-                          vodRemarks: item.vodRemarks,
-                        })
+                        void toggleFavorite(
+                          cmsItemToFavoriteInput(item, {
+                            itemType: 'script',
+                            source: 'script',
+                            sourceName: item.sourceName || activeScript?.name || '',
+                          })
+                        )
                       }
                       onClick={() => void openSourceItemAndPlay(item)}
                     />

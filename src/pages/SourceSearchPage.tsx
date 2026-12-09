@@ -20,7 +20,6 @@ import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { VideoCard } from '@/components/VideoCard';
 import {
   api,
-  buildLocalProxyImageUrl,
   getErrorMessage,
   isTauriRuntime,
 } from '@/lib/api';
@@ -31,6 +30,11 @@ import {
   pickDefaultCategorySelection,
 } from '@/lib/categoryTree';
 import { getRouteSnapshotKey } from '@/lib/router';
+import {
+  buildCmsFallbackPosterUrl,
+  cmsItemToFavoriteInput,
+  getCmsFavoriteKey,
+} from '@/lib/vodMapper';
 import { useApp } from '@/store/appStore';
 import type { CmsCategoryNode, CmsVideoItem, UnifiedSourceListItem } from '@/types';
 
@@ -52,14 +56,6 @@ interface SourceSearchSnapshot {
   searchKeyword: string;
   searchInput: string;
   scrollY: number;
-}
-
-function makeFallbackPoster(url: string, proxyPort: number, source: string): string | undefined {
-  if (!url || !proxyPort) return undefined;
-  if (url.startsWith('http://127.0.0.1:') || url.startsWith('http://localhost:')) {
-    return undefined;
-  }
-  return buildLocalProxyImageUrl(url, proxyPort, source);
 }
 
 function dedupeVideos(existing: CmsVideoItem[], incoming: CmsVideoItem[]): CmsVideoItem[] {
@@ -1167,13 +1163,13 @@ export const SourceSearchPage: React.FC = () => {
         <>
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-7 gap-4">
             {videos.map((item) => {
-              const favKey = `${item.source}+${item.id}`;
+              const favKey = getCmsFavoriteKey(item);
               return (
                 <VideoCard
                   key={favKey}
                   title={item.title}
                   posterUrl={item.poster}
-                  fallbackPosterUrl={makeFallbackPoster(item.poster, proxyPort, item.source)}
+                  fallbackPosterUrl={buildCmsFallbackPosterUrl(item.poster, proxyPort, item.source)}
                   year={item.year}
                   rating={item.rating && item.rating > 0 ? item.rating : undefined}
                   badge={item.vodRemarks || item.typeName || undefined}
@@ -1183,22 +1179,7 @@ export const SourceSearchPage: React.FC = () => {
                       : item.typeName || item.sourceName
                   }
                   isFavorited={favoriteKeys.has(favKey)}
-                  onToggleFavorite={() =>
-                    void toggleFavorite({
-                      key: favKey,
-                      itemType: item.sourceKind || 'cms',
-                      title: item.title,
-                      poster: item.poster,
-                      year: item.year,
-                      voteAverage: item.rating || 0,
-                      totalEpisodes: item.episodeCount || 1,
-                      source: item.sourceKind || 'cms',
-                      sourceName: item.sourceName,
-                      origin: 'vod',
-                      searchTitle: item.title,
-                      vodRemarks: item.vodRemarks,
-                    })
-                  }
+                  onToggleFavorite={() => void toggleFavorite(cmsItemToFavoriteInput(item))}
                   onClick={() => void openSourceItemAndPlay(item)}
                 />
               );

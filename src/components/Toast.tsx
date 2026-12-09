@@ -1,9 +1,10 @@
 import React from 'react';
 import { CheckCircle2, Info, X, XCircle } from 'lucide-react';
-import { useApp } from '@/store/appStore';
+import { useToastActions, useToasts } from '@/store/appStore';
 
 export const ToastContainer: React.FC = () => {
-  const { toasts, dismissToast } = useApp();
+  const toasts = useToasts();
+  const { dismissToast } = useToastActions();
   if (toasts.length === 0) return null;
 
   return (

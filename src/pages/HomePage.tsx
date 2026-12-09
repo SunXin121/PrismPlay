@@ -21,6 +21,7 @@ import {
 } from '@/lib/api';
 import { extractYear } from '@/lib/format';
 import { getRouteSnapshotKey } from '@/lib/router';
+import { routeFavoriteItem } from '@/lib/vodMapper';
 import { useApp } from '@/store/appStore';
 import type {
   BangumiCalendarItem,
@@ -750,75 +751,14 @@ export const HomePage: React.FC = () => {
                     }
                     isFavorited
                     onToggleFavorite={() => void toggleFavorite(fav)}
-                    onClick={() => {
-                      if (isCompositeSource) {
-                        const sourceKey = fav.key.slice(0, plusIdx);
-                        const itemId = fav.key.slice(plusIdx + 1);
-                        void openSourceItemAndPlay({
-                          id: itemId,
-                          title: fav.title,
-                          poster: fav.poster,
-                          year: fav.year,
-                          desc: '',
-                          typeName: '',
-                          vodClass: '',
-                          vodRemarks: fav.vodRemarks || '',
-                          rating: fav.voteAverage,
-                          source: sourceKey,
-                          sourceName: fav.sourceName || sourceKey,
-                          sourceKind: fav.source || fav.itemType || 'cms',
-                          proxyMode: false,
-                          episodeCount: fav.totalEpisodes || 1,
-                          playGroups: [],
-                          episodes: [],
-                          episodesTitles: [],
-                        });
-                      } else if (fav.itemType === 'quark' && fav.shareUrl) {
-                        void openQuarkAndPlay(fav.shareUrl, fav.passcode || '', {
-                          title: fav.title,
-                          poster: fav.poster,
-                          year: fav.year,
-                          tmdbId: fav.tmdbId,
-                          mediaType: fav.mediaType,
-                        });
-                      } else if (fav.tmdbId && fav.itemType === 'tmdb') {
-                        navigate({
-                          name: 'detail',
-                          mediaType: fav.mediaType === 'tv' ? 'tv' : 'movie',
-                          id: fav.tmdbId,
-                        });
-                      } else if (fav.key.startsWith('douban:')) {
-                        navigate({
-                          name: 'detail',
-                          mediaType: fav.mediaType === 'tv' ? 'tv' : 'movie',
-                          doubanId: fav.key.slice(7),
-                          title: fav.title,
-                          seed: { title: fav.title, posterUrl: fav.poster, year: fav.year },
-                        });
-                      } else if (fav.key.startsWith('bgm:')) {
-                        navigate({
-                          name: 'detail',
-                          mediaType: 'tv',
-                          bangumiId: Number(fav.key.slice(4)) || undefined,
-                          title: fav.title,
-                          seed: { title: fav.title, posterUrl: fav.poster, year: fav.year },
-                        });
-                      } else if (fav.shareUrl) {
-                        openDirectUrlAndPlay({
-                          url: fav.shareUrl,
-                          title: fav.title,
-                          isLive: fav.origin === 'live',
-                          sourceKind: fav.source || fav.itemType,
-                          sourceName: fav.sourceName || undefined,
-                        });
-                      } else {
-                        navigate({
-                          name: 'detail',
-                          mediaType: fav.mediaType === 'tv' ? 'tv' : 'movie',
-                          title: fav.title,
-                        });
-                      }
-                    }}
+                    onClick={() =>
+                      routeFavoriteItem(fav, {
+                        navigate,
+                        openSourceItemAndPlay,
+                        openQuarkAndPlay,
+                        openDirectUrlAndPlay,
+                      })
+                    }
                   />
                 );
               })}
