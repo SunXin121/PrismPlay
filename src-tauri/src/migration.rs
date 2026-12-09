@@ -83,11 +83,13 @@ pub fn import_backup(
         return Err(AppError::msg("备份文件根节点必须是 JSON 对象"));
     };
 
-    if obj.get("format").and_then(|v| v.as_str()) == Some("prismplay-desktop-backup") {
-        import_desktop_backup(db, obj, strategy)
-    } else {
-        import_moontvplus_web_pack(db, &root, strategy)
-    }
+    db.in_savepoint("backup_import", || {
+        if obj.get("format").and_then(|v| v.as_str()) == Some("prismplay-desktop-backup") {
+            import_desktop_backup(db, obj, strategy)
+        } else {
+            import_moontvplus_web_pack(db, &root, strategy)
+        }
+    })
 }
 
 fn import_desktop_backup(

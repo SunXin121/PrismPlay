@@ -7,11 +7,12 @@ use crate::models::{
     SavedQuarkFileRecord, SkipConfig, SourceScriptRecord, VideoSourceConfig, WebLiveSourceRecord,
 };
 use chrono::Utc;
-use parking_lot::Mutex;
+use parking_lot::ReentrantMutex;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use tracing::info;
+use std::time::Duration;
+use tracing::{info, warn};
 
 /// Latest SQLite `PRAGMA user_version` understood by this binary.
 pub const CURRENT_SCHEMA_VERSION: i32 = 8;
@@ -72,7 +73,7 @@ const MIGRATIONS: &[Migration] = &[
 ];
 
 pub struct Database {
-    conn: Mutex<Connection>,
+    conn: ReentrantMutex<Connection>,
     path: Option<PathBuf>,
 }
 
@@ -89,7 +90,7 @@ impl Database {
         conn.pragma_update(None, "cache_size", -2000)?; // Cap SQLite page cache at ~2 MiB
         conn.pragma_update(None, "journal_size_limit", 8 * 1024 * 1024)?; // Cap WAL file growth at 8 MiB
         let db = Self {
-            conn: Mutex::new(conn),
+            conn: ReentrantMutex::new(conn),
             path: Some(path.to_path_buf()),
         };
         db.run_migrations()?;
@@ -101,7 +102,7 @@ impl Database {
         let conn = Connection::open_in_memory()?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let db = Self {
-            conn: Mutex::new(conn),
+            conn: ReentrantMutex::new(conn),
             path: None,
         };
         db.run_migrations()?;
@@ -111,11 +112,36 @@ impl Database {
     #[cfg(test)]
     pub fn from_connection_for_test(conn: Connection) -> AppResult<Self> {
         let db = Self {
-            conn: Mutex::new(conn),
+            conn: ReentrantMutex::new(conn),
             path: None,
         };
         db.run_migrations()?;
         Ok(db)
+    }
+
+    /// Execute a closure atomically inside a nestable SQLite `SAVEPOINT`.
+    /// Because `self.conn` is a `ReentrantMutex`, `f` may freely invoke other `Database` methods
+    /// on the same thread without deadlocking, and any `Err` rolls back all nested mutations.
+    pub fn in_savepoint<T>(&self, name: &str, f: impl FnOnce() -> AppResult<T>) -> AppResult<T> {
+        debug_assert!(
+            !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+            "savepoint name must be ASCII alphanumeric/underscore"
+        );
+        let sp = format!("sp_{name}");
+        let conn = self.conn.lock();
+        conn.execute_batch(&format!("SAVEPOINT {sp};"))?;
+        match f() {
+            Ok(val) => {
+                conn.execute_batch(&format!("RELEASE SAVEPOINT {sp};"))?;
+                Ok(val)
+            }
+            Err(err) => {
+                let _ = conn.execute_batch(&format!(
+                    "ROLLBACK TO SAVEPOINT {sp}; RELEASE SAVEPOINT {sp};"
+                ));
+                Err(err)
+            }
+        }
     }
 
     /// Execute sequential transactional migrations using SQLite `PRAGMA user_version`.
@@ -162,15 +188,18 @@ impl Database {
         Ok(())
     }
 
-    pub fn schema_version(&self) -> AppResult<i32> {
+    #[cfg(test)]
+    pub(crate) fn schema_version(&self) -> AppResult<i32> {
         let conn = self.conn.lock();
         read_user_version(&conn)
     }
 
-    /// Checkpoint WAL safely and ask SQLite to release unused heap buffers.
+    /// Checkpoint WAL safely (waiting up to 2s for active queries) and release unused SQLite heap buffers.
     pub fn checkpoint_and_shrink(&self) {
-        if let Some(conn) = self.conn.try_lock() {
+        if let Some(conn) = self.conn.try_lock_for(Duration::from_secs(2)) {
             let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA shrink_memory;");
+        } else {
+            warn!("[db] skipped shutdown WAL checkpoint because DB lock was held > 2s");
         }
     }
 
@@ -448,10 +477,12 @@ impl Database {
     }
 
     pub fn delete_iptv_source(&self, key: &str) -> AppResult<()> {
-        let conn = self.conn.lock();
-        conn.execute("DELETE FROM iptv_channels_cache WHERE source_key = ?1", params![key])?;
-        conn.execute("DELETE FROM iptv_sources WHERE key = ?1", params![key])?;
-        Ok(())
+        self.in_savepoint("delete_iptv_source", || {
+            let conn = self.conn.lock();
+            conn.execute("DELETE FROM iptv_channels_cache WHERE source_key = ?1", params![key])?;
+            conn.execute("DELETE FROM iptv_sources WHERE key = ?1", params![key])?;
+            Ok(())
+        })
     }
 
     pub fn save_iptv_channels_cache(&self, source_key: &str, json: &str, updated_at: i64) -> AppResult<()> {
@@ -671,66 +702,74 @@ impl Database {
     }
 
     pub fn list_offline_episodes(&self, session_id: &str) -> AppResult<Vec<OfflineEpisodeEntry>> {
-        let conn = self.conn.lock();
-        let mut stmt = conn.prepare(
-            "SELECT id, episode_index, episode_name, output_path, downloaded_bytes
-             FROM download_tasks
-             WHERE session_id = ?1 AND status = 'completed'
-             ORDER BY episode_index ASC",
-        )?;
-        let rows = stmt.query_map(params![session_id], |r| {
-            Ok(OfflineEpisodeEntry {
-                task_id: r.get(0)?,
-                episode_index: r.get::<_, i64>(1)?.max(0) as usize,
-                episode_name: r.get(2)?,
-                output_path: r.get(3)?,
-                size_bytes: r.get::<_, i64>(4)?.max(0) as u64,
-            })
-        })?;
-        let mut out = Vec::new();
-        for r in rows {
-            let entry = r?;
-            if !entry.output_path.is_empty() && Path::new(&entry.output_path).exists() {
-                out.push(entry);
+        let candidates: Vec<OfflineEpisodeEntry> = {
+            let conn = self.conn.lock();
+            let mut stmt = conn.prepare(
+                "SELECT id, episode_index, episode_name, output_path, downloaded_bytes
+                 FROM download_tasks
+                 WHERE session_id = ?1 AND status = 'completed'
+                 ORDER BY episode_index ASC",
+            )?;
+            let rows = stmt.query_map(params![session_id], |r| {
+                Ok(OfflineEpisodeEntry {
+                    task_id: r.get(0)?,
+                    episode_index: r.get::<_, i64>(1)?.max(0) as usize,
+                    episode_name: r.get(2)?,
+                    output_path: r.get(3)?,
+                    size_bytes: r.get::<_, i64>(4)?.max(0) as u64,
+                })
+            })?;
+            let mut list = Vec::new();
+            for r in rows {
+                list.push(r?);
             }
-        }
-        Ok(out)
+            list
+        };
+        // Check filesystem existence outside the SQLite mutex lock
+        Ok(candidates
+            .into_iter()
+            .filter(|e| !e.output_path.is_empty() && Path::new(&e.output_path).exists())
+            .collect())
     }
 
     pub fn clear_finished_downloads(&self, statuses: &[&str]) -> AppResult<usize> {
-        let conn = self.conn.lock();
-        let mut total = 0usize;
-        for st in statuses {
-            total += conn.execute("DELETE FROM download_tasks WHERE status = ?1", params![st])?;
-        }
-        Ok(total)
+        self.in_savepoint("clear_finished_downloads", || {
+            let conn = self.conn.lock();
+            let mut total = 0usize;
+            for st in statuses {
+                total += conn.execute("DELETE FROM download_tasks WHERE status = ?1", params![st])?;
+            }
+            Ok(total)
+        })
     }
 
     // ─── Phase 7: Notifications, Migration Helpers & Factory Reset ──────────
 
     pub fn insert_notification(&self, n: &NotificationRecord) -> AppResult<()> {
-        let conn = self.conn.lock();
-        conn.execute(
-            "INSERT INTO notifications (id, kind, title, content, link_json, is_read, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                n.id,
-                n.kind,
-                n.title,
-                n.content,
-                n.link_json,
-                bool_to_i64(n.is_read),
-                n.created_at,
-            ],
-        )?;
-        // Cap history at 200 entries
-        conn.execute(
-            "DELETE FROM notifications WHERE id NOT IN (
-                SELECT id FROM notifications ORDER BY created_at DESC LIMIT 200
-            )",
-            [],
-        )?;
-        Ok(())
+        self.in_savepoint("insert_notification", || {
+            let conn = self.conn.lock();
+            conn.execute(
+                "INSERT INTO notifications (id, kind, title, content, link_json, is_read, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    n.id,
+                    n.kind,
+                    n.title,
+                    n.content,
+                    n.link_json,
+                    bool_to_i64(n.is_read),
+                    n.created_at,
+                ],
+            )?;
+            // Cap history at 200 entries
+            conn.execute(
+                "DELETE FROM notifications WHERE id NOT IN (
+                    SELECT id FROM notifications ORDER BY created_at DESC LIMIT 200
+                )",
+                [],
+            )?;
+            Ok(())
+        })
     }
 
     pub fn list_notifications(&self, limit: usize) -> AppResult<Vec<NotificationRecord>> {
@@ -838,20 +877,12 @@ impl Database {
         Ok(out)
     }
 
-    /// Factory reset all user data and settings cleanly inside a single SQLite transaction.
+    /// Factory reset all user data and settings cleanly inside a nestable SQLite savepoint.
     pub fn factory_reset(&self, keep_downloads: bool) -> AppResult<()> {
-        let conn = self.conn.lock();
-        conn.execute_batch("BEGIN IMMEDIATE TRANSACTION;")?;
-        match Self::clear_user_tables(&conn, keep_downloads) {
-            Ok(()) => {
-                conn.execute_batch("COMMIT;")?;
-                Ok(())
-            }
-            Err(e) => {
-                let _ = conn.execute_batch("ROLLBACK;");
-                Err(e)
-            }
-        }
+        self.in_savepoint("factory_reset", || {
+            let conn = self.conn.lock();
+            Self::clear_user_tables(&conn, keep_downloads)
+        })
     }
 
     fn clear_user_tables(conn: &Connection, keep_downloads: bool) -> AppResult<()> {
@@ -898,10 +929,60 @@ impl Database {
                 |row| row.get(0),
             )
             .optional()?;
-        match raw {
-            Some(json_str) => Ok(serde_json::from_str(&json_str).unwrap_or_default()),
-            None => Ok(AppSettings::default()),
+        let mut settings = match raw {
+            Some(json_str) => deserialize_settings_non_destructive(&json_str),
+            None => AppSettings::default(),
+        };
+
+        // One-time transparent retirement of legacy split-brain `KV_CUSTOM_CATEGORIES`
+        // into `AppSettings.custom_categories` (the sole SSoT).
+        let legacy_kv: Option<String> = conn
+            .query_row(
+                "SELECT value FROM global_kv WHERE key = ?1",
+                params![KV_CUSTOM_CATEGORIES],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(raw_cats) = legacy_kv {
+            let mut seen: std::collections::HashSet<String> = settings
+                .custom_categories
+                .iter()
+                .map(|c| {
+                    let mt = if c.media_type == "tv" { "tv" } else { "movie" };
+                    format!("{mt}:{}", c.query.trim())
+                })
+                .collect();
+            if let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(&raw_cats) {
+                for v in arr {
+                    let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("").trim();
+                    let query = v.get("query").and_then(|x| x.as_str()).unwrap_or("").trim();
+                    let mt = if v.get("type").and_then(|x| x.as_str()) == Some("tv") {
+                        "tv"
+                    } else {
+                        "movie"
+                    };
+                    if name.is_empty() || query.is_empty() {
+                        continue;
+                    }
+                    if seen.insert(format!("{mt}:{query}")) {
+                        settings
+                            .custom_categories
+                            .push(crate::models::CustomCategoryItem {
+                                name: name.to_string(),
+                                media_type: mt.to_string(),
+                                query: query.to_string(),
+                                from: "config".to_string(),
+                            });
+                    }
+                }
+            }
+            let _ = self.in_savepoint("retire_custom_categories_kv", || {
+                self.save_settings(&settings)?;
+                self.delete_global_kv(KV_CUSTOM_CATEGORIES)
+            });
         }
+
+        Ok(settings)
     }
 
     pub fn save_settings(&self, settings: &AppSettings) -> AppResult<()> {
@@ -1039,13 +1120,15 @@ impl Database {
     }
 
     pub fn delete_play_records(&self, ids: &[String]) -> AppResult<usize> {
-        let conn = self.conn.lock();
-        let mut stmt = conn.prepare("DELETE FROM play_records WHERE id = ?1")?;
-        let mut affected = 0usize;
-        for id in ids {
-            affected += stmt.execute(params![id])?;
-        }
-        Ok(affected)
+        self.in_savepoint("delete_play_records", || {
+            let conn = self.conn.lock();
+            let mut stmt = conn.prepare("DELETE FROM play_records WHERE id = ?1")?;
+            let mut affected = 0usize;
+            for id in ids {
+                affected += stmt.execute(params![id])?;
+            }
+            Ok(affected)
+        })
     }
 
     pub fn clear_play_records(&self) -> AppResult<()> {
@@ -1694,16 +1777,18 @@ impl Database {
         if keys.is_empty() {
             return Ok(0);
         }
-        let now = Utc::now().timestamp();
-        let conn = self.conn.lock();
-        let mut stmt = conn.prepare(
-            "UPDATE video_sources SET disabled = ?1, updated_at = ?2 WHERE key = ?3",
-        )?;
-        let mut affected = 0usize;
-        for key in keys {
-            affected += stmt.execute(params![bool_to_i64(disabled), now, key.trim()])?;
-        }
-        Ok(affected)
+        self.in_savepoint("set_video_sources_disabled", || {
+            let now = Utc::now().timestamp();
+            let conn = self.conn.lock();
+            let mut stmt = conn.prepare(
+                "UPDATE video_sources SET disabled = ?1, updated_at = ?2 WHERE key = ?3",
+            )?;
+            let mut affected = 0usize;
+            for key in keys {
+                affected += stmt.execute(params![bool_to_i64(disabled), now, key.trim()])?;
+            }
+            Ok(affected)
+        })
     }
 
     pub fn apply_video_sources_order(&self, ordered_keys: &[String]) -> AppResult<()> {
@@ -1765,19 +1850,6 @@ impl Database {
             out.push(r?);
         }
         Ok(out)
-    }
-
-    pub fn get_source_script_by_id(&self, id: &str) -> AppResult<Option<SourceScriptRecord>> {
-        let conn = self.conn.lock();
-        let row = conn
-            .query_row(
-                "SELECT id, key, name, description, enabled, version, code, config_json, created_at, updated_at
-                 FROM source_scripts WHERE id = ?1",
-                params![id.trim()],
-                map_source_script_row,
-            )
-            .optional()?;
-        Ok(row)
     }
 
     pub fn get_source_script_by_key(&self, key: &str) -> AppResult<Option<SourceScriptRecord>> {
@@ -1986,20 +2058,22 @@ impl Database {
         if kw.is_empty() {
             return Ok(());
         }
-        let now = Utc::now().timestamp();
-        let conn = self.conn.lock();
-        conn.execute(
-            "INSERT INTO search_history(keyword, updated_at) VALUES(?1, ?2)
-             ON CONFLICT(keyword) DO UPDATE SET updated_at = excluded.updated_at",
-            params![kw, now],
-        )?;
-        conn.execute(
-            "DELETE FROM search_history WHERE keyword NOT IN (
-                SELECT keyword FROM search_history ORDER BY updated_at DESC LIMIT 30
-            )",
-            [],
-        )?;
-        Ok(())
+        self.in_savepoint("add_search_history", || {
+            let now = Utc::now().timestamp();
+            let conn = self.conn.lock();
+            conn.execute(
+                "INSERT INTO search_history(keyword, updated_at) VALUES(?1, ?2)
+                 ON CONFLICT(keyword) DO UPDATE SET updated_at = excluded.updated_at",
+                params![kw, now],
+            )?;
+            conn.execute(
+                "DELETE FROM search_history WHERE keyword NOT IN (
+                    SELECT keyword FROM search_history ORDER BY updated_at DESC LIMIT 25
+                )",
+                [],
+            )?;
+            Ok(())
+        })
     }
 
     pub fn list_search_history(&self) -> AppResult<Vec<String>> {
@@ -2093,12 +2167,14 @@ impl Database {
     }
 
     pub fn delete_saved_quark_files(&self, fids: &[String]) -> AppResult<()> {
-        let conn = self.conn.lock();
-        let mut stmt = conn.prepare("DELETE FROM saved_quark_files WHERE saved_fid = ?1")?;
-        for fid in fids {
-            stmt.execute(params![fid])?;
-        }
-        Ok(())
+        self.in_savepoint("delete_saved_quark_files", || {
+            let conn = self.conn.lock();
+            let mut stmt = conn.prepare("DELETE FROM saved_quark_files WHERE saved_fid = ?1")?;
+            for fid in fids {
+                stmt.execute(params![fid])?;
+            }
+            Ok(())
+        })
     }
 
     // ─── Danmaku Cache, Memory & Filters ─────────────────────────────────────
@@ -2984,6 +3060,50 @@ fn map_skip_config_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<SkipConfig> {
     })
 }
 
+fn deserialize_settings_non_destructive(json_str: &str) -> AppSettings {
+    match serde_json::from_str::<AppSettings>(json_str) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            warn!("[db] AppSettings JSON had incompatible field(s) ({err}); recovering valid fields");
+            let Ok(patch) = serde_json::from_str::<serde_json::Value>(json_str) else {
+                warn!("[db] AppSettings JSON syntax unrecoverable; falling back to defaults");
+                return AppSettings::default();
+            };
+            let Ok(mut base) = serde_json::to_value(AppSettings::default()) else {
+                return AppSettings::default();
+            };
+            merge_json_type_compatible(&mut base, patch);
+            serde_json::from_value(base).unwrap_or_default()
+        }
+    }
+}
+
+fn merge_json_type_compatible(target: &mut serde_json::Value, patch: serde_json::Value) {
+    use serde_json::Value;
+    match (target, patch) {
+        (Value::Object(dst), Value::Object(src)) => {
+            for (k, v) in src {
+                if let Some(existing) = dst.get_mut(&k) {
+                    merge_json_type_compatible(existing, v);
+                }
+            }
+        }
+        (dst @ Value::Bool(_), v @ Value::Bool(_)) => *dst = v,
+        (dst @ Value::String(_), v @ Value::String(_)) => *dst = v,
+        (Value::Number(n_dst), Value::Number(n_src)) => {
+            let compatible = (n_dst.is_f64() && (n_src.is_f64() || n_src.is_i64() || n_src.is_u64()))
+                || (n_dst.is_u64() && n_src.is_u64())
+                || (n_dst.is_i64() && (n_src.is_i64() || n_src.is_u64()));
+            if compatible {
+                *n_dst = n_src;
+            }
+        }
+        (dst @ Value::Array(_), v @ Value::Array(_)) => *dst = v,
+        (dst, v) if dst.is_null() => *dst = v,
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3416,5 +3536,37 @@ mod tests {
 
         db.delete_metadata_correction("title:庆余年").unwrap();
         assert!(db.get_metadata_correction("title:庆余年").unwrap().is_none());
+    }
+
+    #[test]
+    fn load_settings_recovers_valid_fields_from_partially_corrupt_json_and_savepoint_rolls_back() {
+        let db = Database::open_in_memory().unwrap();
+        {
+            let conn = db.conn.lock();
+            conn.execute(
+                "INSERT INTO app_settings(key, value, updated_at) VALUES('main', ?1, 100)",
+                params![r#"{
+                    "theme": "light",
+                    "quark": { "cookie": "__puus=my_secret_cookie", "maxTempFiles": "not-a-number" },
+                    "appearance": { "builtInTheme": "purple_dream" }
+                }"#],
+            )
+            .unwrap();
+        }
+
+        let recovered = db.load_settings().unwrap();
+        assert_eq!(recovered.theme, "light");
+        assert_eq!(recovered.quark.cookie, "__puus=my_secret_cookie");
+        assert_eq!(recovered.appearance.built_in_theme, "purple_dream");
+        assert_eq!(recovered.quark.max_temp_files, AppSettings::default().quark.max_temp_files);
+
+        // Verify nested savepoint rollback preserves data even after inner `factory_reset`!
+        let err = db.in_savepoint("outer_import", || -> AppResult<()> {
+            db.factory_reset(true)?;
+            Err(AppError::msg("simulated mid-import failure"))
+        });
+        assert!(err.is_err());
+        let after_rollback = db.load_settings().unwrap();
+        assert_eq!(after_rollback.quark.cookie, "__puus=my_secret_cookie");
     }
 }

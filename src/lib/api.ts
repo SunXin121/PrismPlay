@@ -27,11 +27,9 @@ import type {
   DanmakuSettings,
   DatabaseInfo,
   DeepLinkAction,
-  DetectedNetdiskLink,
   DoubanCommentsResponse,
   DoubanDetail,
   DoubanListResponse,
-  DoubanRecommendationItem,
   DoubanSearchItem,
   DoubanSettings,
   DownloadTaskRecord,
@@ -43,7 +41,6 @@ import type {
   EpisodeTitleCorrection,
   FavoriteItem,
   FavoriteUpdateCheckSummary,
-  GlobalKvEntry,
   IptvChannelsPayload,
   IptvLineProbeResult,
   IptvRefreshSummary,
@@ -67,7 +64,6 @@ import type {
   PlayRecord,
   PreparedSubtitleInfo,
   ProxyStats,
-  QuarkLinkCheckResult,
   QuarkPlayUrlItem,
   QuarkSessionInfo,
   QuarkTransferResult,
@@ -105,8 +101,6 @@ import type {
   TvBoxBridgeLoadedSite,
   TvBoxBridgeOverview,
   TvBoxBridgePlayResult,
-  TvBoxBridgeProbeItem,
-  TvBoxBridgeProbeResult,
   TvBoxCredentialsSnapshot,
   UnifiedPlaySession,
   UnifiedSourceListItem,
@@ -286,8 +280,6 @@ export const api = {
     invoke<UnifiedPlaySession>('quark_get_session_unified', { sessionId }),
   quarkTransferShare: (shareUrl: string, passcode?: string, savePath?: string) =>
     invoke<QuarkTransferResult>('quark_transfer_share', { shareUrl, passcode, savePath }),
-  quarkCheckLinks: (links: Array<[string, string]>) =>
-    invoke<QuarkLinkCheckResult[]>('quark_check_links', { links }),
   quarkListSavedFiles: () => invoke<SavedQuarkFileRecord[]>('quark_list_saved_files'),
   quarkDeleteSavedFiles: (savedFids: string[]) =>
     invoke<number>('quark_delete_saved_files', { savedFids }),
@@ -309,15 +301,6 @@ export const api = {
   }) => invoke<StartPlayResponse>('play_quark_episode', params),
   mpvPlayMedia: (request: MpvPlayMediaRequest) =>
     invoke<MpvPlayMediaResponse>('mpv_play_media', { request }),
-  proxyRegisterProfile: (headers: MediaHttpHeaders, allowPrivate = false) =>
-    invoke<string>('proxy_register_profile', { headers, allowPrivate }),
-  proxyBuildUrl: (params: {
-    kind: 'image' | 'stream' | 'vod_m3u8' | 'live_m3u8';
-    url: string;
-    source?: string;
-    token?: string;
-    filename?: string;
-  }) => invoke<string>('proxy_build_url', params),
   getProxyStats: () => invoke<ProxyStats>('get_proxy_stats'),
   clearProxyCache: () => invoke<void>('clear_proxy_cache'),
 
@@ -326,7 +309,6 @@ export const api = {
   mpvSetViewport: (rect: EmbeddedViewportRect) => invoke<void>('mpv_set_viewport', { rect }),
   mpvGetState: () => invoke<MpvState>('mpv_get_state'),
   mpvTogglePause: () => invoke<void>('mpv_toggle_pause'),
-  mpvSetPause: (paused: boolean) => invoke<void>('mpv_set_pause', { paused }),
   mpvSeek: (positionSec: number, relative = false) =>
     invoke<void>('mpv_seek', { positionSec, relative }),
   mpvSetVolume: (volume: number) => invoke<void>('mpv_set_volume', { volume }),
@@ -416,26 +398,17 @@ export const api = {
 
   // Auxiliary Persistence (T0.2)
   getSkipConfig: (key: string) => invoke<SkipConfig | null>('get_skip_config', { key }),
-  listSkipConfigs: () => invoke<SkipConfig[]>('list_skip_configs'),
   saveSkipConfig: (config: SkipConfig) => invoke<SkipConfig>('save_skip_config', { config }),
-  deleteSkipConfig: (key: string) => invoke<void>('delete_skip_config', { key }),
   getEpisodeFilterConfig: (key: string) =>
     invoke<EpisodeFilterConfig | null>('get_episode_filter_config', { key }),
   saveEpisodeFilterConfig: (config: EpisodeFilterConfig) =>
     invoke<EpisodeFilterConfig>('save_episode_filter_config', { config }),
-  deleteEpisodeFilterConfig: (key: string) =>
-    invoke<void>('delete_episode_filter_config', { key }),
   getEpisodeTitleCorrection: (key: string) =>
     invoke<EpisodeTitleCorrection | null>('get_episode_title_correction', { key }),
   saveEpisodeTitleCorrection: (correction: EpisodeTitleCorrection) =>
     invoke<EpisodeTitleCorrection>('save_episode_title_correction', { correction }),
   deleteEpisodeTitleCorrection: (key: string) =>
     invoke<void>('delete_episode_title_correction', { key }),
-  getGlobalKv: (key: string) => invoke<string | null>('get_global_kv', { key }),
-  setGlobalKv: (key: string, value: string) => invoke<void>('set_global_kv', { key, value }),
-  deleteGlobalKv: (key: string) => invoke<void>('delete_global_kv', { key }),
-  listGlobalKvPrefix: (prefix: string) =>
-    invoke<GlobalKvEntry[]>('list_global_kv_prefix', { prefix }),
 
   // Background Task Scheduler (T0.6)
   schedulerListTasks: () => invoke<ScheduledTaskInfo[]>('scheduler_list_tasks'),
@@ -553,8 +526,6 @@ export const api = {
     flag: string;
     episodeId: string;
   }) => invoke<TvBoxBridgePlayResult>('tvbox_resolve_play', params),
-  tvboxProbeLines: (items: TvBoxBridgeProbeItem[]) =>
-    invoke<TvBoxBridgeProbeResult[]>('tvbox_probe_lines', { items }),
   tvboxGetCredentials: (siteKey?: string) =>
     invoke<TvBoxCredentialsSnapshot>('tvbox_get_credentials', { siteKey }),
   tvboxSetNetdiskCredential: (params: {
@@ -607,8 +578,6 @@ export const api = {
   }) => invoke<DoubanListResponse>('douban_list', params),
   doubanDetail: (id: string) => invoke<DoubanDetail>('douban_detail', { id }),
   doubanSearch: (query: string) => invoke<DoubanSearchItem[]>('douban_search', { query }),
-  doubanRecommendations: (id: string, mediaType?: string) =>
-    invoke<DoubanRecommendationItem[]>('douban_recommendations', { id, mediaType }),
   doubanComments: (params: {
     id: string;
     mediaType?: string;
@@ -651,8 +620,6 @@ export const api = {
   homeBanner: (source?: string) => invoke<BannerResponse>('home_banner', { source }),
   homeHotDuanju: () => invoke<CmsVideoItem[]>('home_hot_duanju'),
   listCustomCategories: () => invoke<CustomCategoryItem[]>('list_custom_categories'),
-  saveCustomCategories: (categories: CustomCategoryItem[]) =>
-    invoke<CustomCategoryItem[]>('save_custom_categories', { categories }),
 
   // Phase 2: Streaming Multi-Source Search & Suggestions (T2.6)
   searchStreamStart: (params: {
@@ -675,7 +642,6 @@ export const api = {
     invoke<MetadataCorrection>('save_metadata_correction', { correction }),
   deleteMetadataCorrection: (key: string) =>
     invoke<void>('delete_metadata_correction', { key }),
-  listMetadataCorrections: () => invoke<MetadataCorrection[]>('list_metadata_corrections'),
 
   // Phase 3: Speed Probe, Subtitles, Danmaku Heatmap & Update Check
   playerProbeSources: (params: {
@@ -685,15 +651,12 @@ export const api = {
     timeoutMs?: number;
     force?: boolean;
   }) => invoke<SourceProbeResult[]>('player_probe_sources', params),
-  playerClearSpeedCache: () => invoke<void>('player_clear_speed_cache'),
   playerPrefetchStream: (url: string, headers?: MediaHttpHeaders | null) =>
     invoke<number>('player_prefetch_stream', { url, headers: headers ?? null }),
   playerExtractThumbnail: (streamUrl: string, timeSec: number, width?: number) =>
     invoke<string | null>('player_extract_thumbnail', { streamUrl, timeSec, width }),
   subtitlePrepareAndLoad: (path: string, loadToMpv = true) =>
     invoke<PreparedSubtitleInfo>('subtitle_prepare_and_load', { path, loadToMpv }),
-  subtitleConvertFile: (inputPath: string, targetFormat: string, outputPath?: string) =>
-    invoke<string>('subtitle_convert_file', { inputPath, targetFormat, outputPath }),
   mpvSetSubDelay: (delaySec: number) => invoke<void>('mpv_set_sub_delay', { delaySec }),
   mpvSetSubScale: (scale: number) => invoke<void>('mpv_set_sub_scale', { scale }),
   mpvSetSubPos: (pos: number) => invoke<void>('mpv_set_sub_pos', { pos }),
@@ -736,9 +699,6 @@ export const api = {
     invoke<number>('cleanup_old_play_records', { maxRecords }),
 
   // Phase 4: Multi-Netdisk (T4.1 ~ T4.8)
-  netdiskDetectLink: (rawText: string, passcode?: string) =>
-    invoke<DetectedNetdiskLink | null>('netdisk_detect_link', { rawText, passcode }),
-  netdiskConfiguredProviders: () => invoke<string[]>('netdisk_configured_providers'),
   netdiskValidateProvider: (provider: string, overrideSettings?: AppSettings) =>
     invoke<string>('netdisk_validate_provider', { provider, overrideSettings }),
   netdiskOpenShare: (params: {
@@ -778,7 +738,6 @@ export const api = {
   pancheckCancel: (taskId: string) => invoke<boolean>('pancheck_cancel', { taskId }),
   pancheckCheckOne: (url: string, password?: string, cloudType?: string, force = false) =>
     invoke<PancheckLinkResult>('pancheck_check_one', { url, password, cloudType, force }),
-  pancheckClearCache: () => invoke<void>('pancheck_clear_cache'),
 
   // Phase 5: IPTV Live, EPG, Web Live & Short Dramas (T5.1 ~ T5.7)
   iptvListSources: () => invoke<IptvSourceRecord[]>('iptv_list_sources'),
@@ -853,13 +812,6 @@ export const api = {
   // Phase 7: Notifications, Local Prefs, Migration, Reset, Version & prismplay:// Protocol
   notificationList: (limit = 60) => invoke<NotificationRecord[]>('notification_list', { limit }),
   notificationUnreadCount: () => invoke<number>('notification_unread_count'),
-  notificationCreate: (params: {
-    kind: string;
-    title: string;
-    content: string;
-    linkJson?: string;
-    sendOsToast?: boolean;
-  }) => invoke<NotificationRecord>('notification_create', params),
   notificationMarkRead: (id: string, read = true) =>
     invoke<void>('notification_mark_read', { id, read }),
   notificationMarkAllRead: () => invoke<number>('notification_mark_all_read'),
@@ -874,8 +826,6 @@ export const api = {
     invoke<number>('migration_export_to_file', { filePath, localPrefs }),
   migrationImportFromFile: (filePath: string, conflictStrategy: 'merge' | 'overwrite' | 'skip' = 'merge') =>
     invoke<MigrationImportResult>('migration_import_from_file', { filePath, conflictStrategy }),
-  migrationImportJson: (rawJson: string, conflictStrategy: 'merge' | 'overwrite' | 'skip' = 'merge') =>
-    invoke<MigrationImportResult>('migration_import_json', { rawJson, conflictStrategy }),
   systemFactoryReset: (keepDownloads = true) =>
     invoke<void>('system_factory_reset', { keepDownloads }),
 

@@ -638,15 +638,6 @@ pub struct QuarkTransferResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct QuarkLinkCheckResult {
-    pub url: String,
-    pub valid: bool,
-    pub title: Option<String>,
-    pub reason: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct SavedQuarkFileRecord {
     pub saved_fid: String,
     pub share_id: String,
@@ -1677,26 +1668,6 @@ pub struct TvBoxBridgePlayResult {
     pub needs_parse: bool,
     pub is_live: bool,
     pub relay_url: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase", default)]
-pub struct TvBoxBridgeProbeItem {
-    pub key: String,
-    pub flag: String,
-    pub id: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase", default)]
-pub struct TvBoxBridgeProbeResult {
-    pub ok: bool,
-    pub url: Option<String>,
-    pub media_type: Option<String>,
-    pub unsupported: bool,
-    pub reason: Option<String>,
-    pub error: Option<String>,
-    pub latency_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

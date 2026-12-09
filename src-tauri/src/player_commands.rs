@@ -1,4 +1,3 @@
-use crate::commands::AppState;
 use crate::error::{AppError, AppResult};
 use crate::filename::is_video_file;
 use crate::http_client::{build_sanitized_headers, ssrf_redirect_policy, DEFAULT_BROWSER_UA};
@@ -8,7 +7,8 @@ use crate::models::{
     SourceProbeResult,
 };
 use crate::ssrf::parse_proxy_url;
-use crate::subtitle::{convert_subtitle_text, prepare_local_subtitle};
+use crate::state::AppState;
+use crate::subtitle::prepare_local_subtitle;
 use crate::update_checker::run_favorite_update_check;
 use base64::Engine;
 use sha2::{Digest, Sha256};
@@ -54,12 +54,6 @@ pub async fn player_probe_sources(
         .speed_test
         .probe_batch(candidates, &strat, &md, timeout, force.unwrap_or(false), 5)
         .await)
-}
-
-#[tauri::command]
-pub async fn player_clear_speed_cache(state: State<'_, AppState>) -> AppResult<()> {
-    state.speed_test.clear_cache();
-    Ok(())
 }
 
 // ─── T3.4 Next-ep prefetch & hover thumbnail preview ─────────────────────────
@@ -237,31 +231,6 @@ pub async fn subtitle_prepare_and_load(
             .await?;
     }
     Ok(info)
-}
-
-#[tauri::command]
-pub async fn subtitle_convert_file(
-    input_path: String,
-    target_format: String,
-    output_path: Option<String>,
-) -> AppResult<String> {
-    let src = PathBuf::from(input_path.trim());
-    let raw = tokio::fs::read(&src)
-        .await
-        .map_err(|e| AppError::msg(format!("读取字幕失败: {e}")))?;
-    let (decoded, _) = crate::subtitle::decode_bytes_auto(&raw);
-    let from_ext = src
-        .extension()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| "srt".into());
-    let converted = convert_subtitle_text(&decoded, &from_ext, &target_format)?;
-    let out = output_path
-        .map(PathBuf::from)
-        .unwrap_or_else(|| src.with_extension(target_format.trim().trim_start_matches('.')));
-    tokio::fs::write(&out, converted.as_bytes())
-        .await
-        .map_err(|e| AppError::msg(format!("保存转换后字幕失败: {e}")))?;
-    Ok(out.to_string_lossy().to_string())
 }
 
 #[tauri::command]
@@ -462,8 +431,7 @@ pub async fn set_favorite_completed(
     key: String,
     completed: bool,
 ) -> AppResult<()> {
-    let favs = state.db.list_favorites()?;
-    if let Some(mut item) = favs.into_iter().find(|f| f.key == key) {
+    if let Some(mut item) = state.db.get_favorite(&key)? {
         item.is_completed = completed;
         state.db.upsert_favorite(&item)?;
     }

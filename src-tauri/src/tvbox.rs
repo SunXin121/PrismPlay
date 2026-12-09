@@ -6,12 +6,11 @@ use crate::models::{
     AppSettings, CmsCategoryNode, CmsPagedResult, CmsVideoItem, LiveSourceStub, MediaEpisodeItem,
     MediaPlayLine, TvBoxBridgeCompanion, TvBoxBridgeConfig, TvBoxBridgeConfigLoadResult,
     TvBoxBridgeCredentialStatus, TvBoxBridgeDepotEntry, TvBoxBridgeDepotInfo,
-    TvBoxBridgeLoadedSite, TvBoxBridgePlayResult, TvBoxBridgeProbeItem, TvBoxBridgeProbeResult,
-    TvBoxBridgeSiteConfig, TvBoxBridgeSiteInfo, TvBoxBridgeStatus, UnifiedPlaySession,
+    TvBoxBridgeLoadedSite, TvBoxBridgePlayResult, TvBoxBridgeSiteConfig, TvBoxBridgeSiteInfo,
+    TvBoxBridgeStatus, UnifiedPlaySession,
 };
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use futures_util::stream::{self, StreamExt};
 use parking_lot::{Mutex, RwLock};
 use regex::Regex;
 use reqwest::Client;
@@ -19,13 +18,12 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use url::Url;
 
 pub const TVBOX_SOURCE_PREFIX: &str = "tvbox:";
 pub const TVBOX_LIVE_SOURCE_PREFIX: &str = "tvbox-live:";
 pub const TVBOX_HOME_CATEGORY_ID: &str = "__tvbox_home__";
-pub const TVBOX_PROBE_BATCH_LIMIT: usize = 100;
 
 #[derive(Debug, Clone)]
 pub struct TvBoxEndpoint {
@@ -1273,101 +1271,6 @@ impl TvBoxService {
             is_live,
             relay_url,
         })
-    }
-
-    pub async fn probe_batch(
-        &self,
-        ep: &TvBoxEndpoint,
-        permitted_sites: &HashSet<String>,
-        items: Vec<TvBoxBridgeProbeItem>,
-        proxy_port: u16,
-    ) -> Vec<TvBoxBridgeProbeResult> {
-        let capped: Vec<TvBoxBridgeProbeItem> =
-            items.into_iter().take(TVBOX_PROBE_BATCH_LIMIT).collect();
-        let mut results = vec![TvBoxBridgeProbeResult::default(); capped.len()];
-
-        let futs = capped.into_iter().enumerate().map(|(idx, item)| {
-            let allowed = permitted_sites.contains(&item.key);
-            async move {
-                let started = Instant::now();
-                if !allowed {
-                    return (
-                        idx,
-                        TvBoxBridgeProbeResult {
-                            ok: false,
-                            error: Some("该 TVBox 源不可用或已被停用".to_string()),
-                            latency_ms: 0,
-                            ..Default::default()
-                        },
-                    );
-                }
-                let decoded_id = decode_base64url(&item.id).unwrap_or_else(|| item.id.clone());
-                match self
-                    .resolve_play(ep, &item.key, &item.flag, &decoded_id, proxy_port)
-                    .await
-                {
-                    Ok(play) if play.is_live => (
-                        idx,
-                        TvBoxBridgeProbeResult {
-                            ok: false,
-                            unsupported: true,
-                            reason: Some("直播线路".to_string()),
-                            latency_ms: started.elapsed().as_millis() as u64,
-                            ..Default::default()
-                        },
-                    ),
-                    Ok(play) if play.needs_parse => (
-                        idx,
-                        TvBoxBridgeProbeResult {
-                            ok: false,
-                            unsupported: true,
-                            reason: Some("需要二次解析".to_string()),
-                            latency_ms: started.elapsed().as_millis() as u64,
-                            ..Default::default()
-                        },
-                    ),
-                    Ok(play) if play.url.trim().is_empty() => (
-                        idx,
-                        TvBoxBridgeProbeResult {
-                            ok: false,
-                            error: Some("获取到的播放链接为空".to_string()),
-                            latency_ms: started.elapsed().as_millis() as u64,
-                            ..Default::default()
-                        },
-                    ),
-                    Ok(play) => (
-                        idx,
-                        TvBoxBridgeProbeResult {
-                            ok: true,
-                            url: Some(play.relay_url.unwrap_or(play.url)),
-                            media_type: Some(play.media_type),
-                            unsupported: false,
-                            reason: None,
-                            error: None,
-                            latency_ms: started.elapsed().as_millis() as u64,
-                        },
-                    ),
-                    Err(e) => (
-                        idx,
-                        TvBoxBridgeProbeResult {
-                            ok: false,
-                            error: Some(e.to_string()),
-                            latency_ms: started.elapsed().as_millis() as u64,
-                            ..Default::default()
-                        },
-                    ),
-                }
-            }
-        });
-
-        let done: Vec<(usize, TvBoxBridgeProbeResult)> =
-            stream::iter(futs).buffer_unordered(4).collect().await;
-        for (idx, res) in done {
-            if let Some(slot) = results.get_mut(idx) {
-                *slot = res;
-            }
-        }
-        results
     }
 
     /// Credential passthrough (credentials are forwarded directly to the bridge and never saved locally).

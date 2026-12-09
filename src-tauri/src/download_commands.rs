@@ -1,4 +1,4 @@
-use crate::commands::AppState;
+use crate::state::AppState;
 use crate::error::{AppError, AppResult};
 use crate::models::{DownloadTaskRecord, EnqueueDownloadItem, OfflineEpisodeEntry};
 use std::path::Path;

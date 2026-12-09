@@ -1,14 +1,13 @@
-use crate::commands::AppState;
-use crate::db::KV_CUSTOM_CATEGORIES;
 use crate::error::{AppError, AppResult};
 use crate::models::{
     AnimeScheduleData, AnimeSettings, BangumiCalendarDay, BangumiSubject, BannerResponse,
     BannerSlide, CmsVideoItem, CustomCategoryItem, DoubanCommentsResponse, DoubanDetail,
-    DoubanListResponse, DoubanRecommendationItem, DoubanSearchItem, DoubanSettings,
-    MetadataCorrection, SearchStreamStartResponse, SearchSuggestionItem,
-    SmartRecommendationItem, SmartRecommendationsResponse, TmdbCreditsResponse, TmdbImageItem,
-    TmdbImagesResponse, TmdbVideoItem,
+    DoubanListResponse, DoubanSearchItem, DoubanSettings, MetadataCorrection,
+    SearchStreamStartResponse, SearchSuggestionItem, SmartRecommendationItem,
+    SmartRecommendationsResponse, TmdbCreditsResponse, TmdbImageItem, TmdbImagesResponse,
+    TmdbVideoItem,
 };
+use crate::state::AppState;
 use std::collections::HashSet;
 use tauri::{AppHandle, State};
 
@@ -113,19 +112,6 @@ pub async fn douban_search(
 ) -> AppResult<Vec<DoubanSearchItem>> {
     let settings = state.db.load_settings()?;
     state.douban.search(&settings.douban, &query).await
-}
-
-#[tauri::command]
-pub async fn douban_recommendations(
-    state: State<'_, AppState>,
-    id: String,
-    media_type: Option<String>,
-) -> AppResult<Vec<DoubanRecommendationItem>> {
-    let settings = state.db.load_settings()?;
-    state
-        .douban
-        .recommendations(&settings.douban, &id, media_type.as_deref())
-        .await
 }
 
 #[tauri::command]
@@ -599,96 +585,28 @@ pub async fn list_custom_categories(
     let mut out = Vec::new();
     let mut seen = HashSet::new();
 
-    // User/admin categories saved directly in AppSettings
-    for c in settings.custom_categories {
-        if c.name.trim().is_empty() || c.query.trim().is_empty() {
+    for c in &settings.custom_categories {
+        let name = c.name.trim();
+        let query = c.query.trim();
+        if name.is_empty() || query.is_empty() {
             continue;
         }
         let mt = if c.media_type == "tv" { "tv" } else { "movie" };
-        let key = format!("{mt}:{}", c.query.trim());
-        if seen.insert(key) {
+        if seen.insert(format!("{mt}:{query}")) {
             out.push(CustomCategoryItem {
-                name: c.name.trim().to_string(),
+                name: name.to_string(),
                 media_type: mt.to_string(),
-                query: c.query.trim().to_string(),
+                query: query.to_string(),
                 from: if c.from.is_empty() {
                     "custom".to_string()
                 } else {
-                    c.from
+                    c.from.clone()
                 },
             });
-        }
-    }
-
-    // Categories imported from config.json (T1.3 `KV_CUSTOM_CATEGORIES`)
-    if let Ok(Some(raw)) = state.db.get_global_kv(KV_CUSTOM_CATEGORIES) {
-        if let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(&raw) {
-            for v in arr {
-                let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("").trim();
-                let query = v.get("query").and_then(|x| x.as_str()).unwrap_or("").trim();
-                let mt = if v.get("type").and_then(|x| x.as_str()) == Some("tv") {
-                    "tv"
-                } else {
-                    "movie"
-                };
-                if name.is_empty() || query.is_empty() {
-                    continue;
-                }
-                let key = format!("{mt}:{query}");
-                if seen.insert(key) {
-                    out.push(CustomCategoryItem {
-                        name: name.to_string(),
-                        media_type: mt.to_string(),
-                        query: query.to_string(),
-                        from: "config".to_string(),
-                    });
-                }
-            }
         }
     }
 
     Ok(out)
-}
-
-#[tauri::command]
-pub async fn save_custom_categories(
-    state: State<'_, AppState>,
-    categories: Vec<CustomCategoryItem>,
-) -> AppResult<Vec<CustomCategoryItem>> {
-    let mut settings = state.db.load_settings()?;
-    let mut cleaned = Vec::new();
-    let mut seen = HashSet::new();
-    for c in categories {
-        let name = c.name.trim().to_string();
-        let query = c.query.trim().to_string();
-        if name.is_empty() || query.is_empty() {
-            continue;
-        }
-        let mt = if c.media_type == "tv" { "tv" } else { "movie" }.to_string();
-        if seen.insert(format!("{mt}:{query}")) {
-            cleaned.push(CustomCategoryItem {
-                name,
-                media_type: mt,
-                query,
-                from: if c.from == "config" {
-                    "config".to_string()
-                } else {
-                    "custom".to_string()
-                },
-            });
-        }
-    }
-    settings.custom_categories = cleaned.clone();
-    state.db.save_settings(&settings)?;
-    // Keep KV mirror aligned for config-origin edits
-    let kv_val: Vec<serde_json::Value> = cleaned
-        .iter()
-        .map(|c| serde_json::json!({ "name": c.name, "type": c.media_type, "query": c.query }))
-        .collect();
-    let _ = state
-        .db
-        .set_global_kv(KV_CUSTOM_CATEGORIES, &serde_json::to_string(&kv_val)?);
-    Ok(cleaned)
 }
 
 // ─── T2.6: Streaming Multi-Source Search & Suggestions ───────────────────────
@@ -918,11 +836,4 @@ pub async fn save_metadata_correction(
 #[tauri::command]
 pub async fn delete_metadata_correction(state: State<'_, AppState>, key: String) -> AppResult<()> {
     state.db.delete_metadata_correction(&key)
-}
-
-#[tauri::command]
-pub async fn list_metadata_corrections(
-    state: State<'_, AppState>,
-) -> AppResult<Vec<MetadataCorrection>> {
-    state.db.list_metadata_corrections()
 }

@@ -1,12 +1,12 @@
-use crate::db::{Database, KV_CONFIG_FILE, KV_CUSTOM_CATEGORIES};
+use crate::db::{Database, KV_CONFIG_FILE};
 use crate::error::{AppError, AppResult};
 use crate::filename::parse_video_filename;
 use crate::http_client::DEFAULT_BROWSER_UA;
 pub use crate::media_util::quote_unsafe_json_integers;
 use crate::models::{
     CmsCategoryNode, CmsEpisode, CmsPagedResult, CmsPlayGroup, CmsVideoItem, ConfigMergeSummary,
-    ConfigSubscriptionSettings, LiveSourceStub, MediaEpisodeItem, MediaPlayLine,
-    SourceValidationResult, UnifiedPlaySession, VideoSourceConfig,
+    ConfigSubscriptionSettings, CustomCategoryItem, LiveSourceStub, MediaEpisodeItem,
+    MediaPlayLine, SourceValidationResult, UnifiedPlaySession, VideoSourceConfig,
 };
 use chrono::Utc;
 use quick_xml::events::Event;
@@ -1563,20 +1563,55 @@ pub fn apply_config_file(
         db.save_live_source_stubs(&merged_lives)?;
     }
 
-    // Store `custom_category` for Phase 2 compatibility
-    let custom_categories_count = if let Some(cats) = root.get("custom_category").and_then(Value::as_array) {
-        let raw_cats = serde_json::to_string(cats)?;
-        db.set_global_kv(KV_CUSTOM_CATEGORIES, &raw_cats)?;
-        cats.len()
-    } else {
-        0
-    };
-
     // Persist raw config file text
     db.set_global_kv(KV_CONFIG_FILE, &pretty_json)?;
 
-    // Update subscription settings
+    // Update subscription settings & merge `custom_category` directly into `AppSettings.custom_categories`
+    // (Single Source of Truth: preserves user `"custom"` categories while replacing `"config"` entries,
+    // and retires legacy `KV_CUSTOM_CATEGORIES` so user deletions in Settings never resurrect).
     let mut settings = db.load_settings()?;
+    let custom_categories_count =
+        if let Some(cats) = root.get("custom_category").and_then(Value::as_array) {
+            let mut merged_cats: Vec<CustomCategoryItem> = settings
+                .custom_categories
+                .into_iter()
+                .filter(|c| c.from != "config")
+                .collect();
+            let mut seen_keys: HashSet<String> = merged_cats
+                .iter()
+                .map(|c| {
+                    let mt = if c.media_type == "tv" { "tv" } else { "movie" };
+                    format!("{mt}:{}", c.query.trim())
+                })
+                .collect();
+            let mut imported = 0usize;
+            for v in cats {
+                let name = v.get("name").and_then(Value::as_str).unwrap_or("").trim();
+                let query = v.get("query").and_then(Value::as_str).unwrap_or("").trim();
+                let mt = if v.get("type").and_then(Value::as_str) == Some("tv") {
+                    "tv"
+                } else {
+                    "movie"
+                };
+                if name.is_empty() || query.is_empty() {
+                    continue;
+                }
+                imported += 1;
+                if seen_keys.insert(format!("{mt}:{query}")) {
+                    merged_cats.push(CustomCategoryItem {
+                        name: name.to_string(),
+                        media_type: mt.to_string(),
+                        query: query.to_string(),
+                        from: "config".to_string(),
+                    });
+                }
+            }
+            settings.custom_categories = merged_cats;
+            imported
+        } else {
+            0
+        };
+
     let last_check = if let Some(sub) = sub_update {
         settings.sources.subscription = sub;
         settings.sources.subscription.last_check.clone()
@@ -1805,6 +1840,55 @@ mod tests {
         assert!(sub_a.disabled); // preserved
         assert_eq!(sub_a.weight, 77); // preserved
         assert!(sub_a.proxy_mode); // preserved
+    }
+
+    #[test]
+    fn config_import_merges_custom_categories_into_settings_ssot_without_resurrection() {
+        use crate::db::KV_CUSTOM_CATEGORIES;
+        let db = Database::open_in_memory().unwrap();
+        // Seed a legacy KV row as pre-Batch-3 clients wrote (`from = "custom"` user entry or legacy config entry).
+        db.set_global_kv(
+            KV_CUSTOM_CATEGORIES,
+            r#"[{"name":"旧专题","type":"movie","query":"科幻"}]"#,
+        )
+        .unwrap();
+        // Also seed a user-created custom category in AppSettings (`from = "custom"`).
+        let mut init_settings = db.load_settings().unwrap();
+        // Legacy KV was transparently migrated into AppSettings on load_settings() and purged from global_kv!
+        assert!(db.get_global_kv(KV_CUSTOM_CATEGORIES).unwrap().is_none());
+        assert_eq!(init_settings.custom_categories.len(), 1);
+        assert_eq!(init_settings.custom_categories[0].name, "旧专题");
+        init_settings.custom_categories.push(CustomCategoryItem {
+            name: "我的片单".into(),
+            media_type: "tv".into(),
+            query: "悬疑".into(),
+            from: "custom".into(),
+        });
+        db.save_settings(&init_settings).unwrap();
+
+        let cfg_json = r#"{
+            "api_site": {
+                "s1": { "name": "源1", "api": "https://s1.example.com/api" }
+            },
+            "custom_category": [
+                { "name": "4K专区", "type": "movie", "query": "4K" }
+            ]
+        }"#;
+        let summary = apply_config_file(&db, cfg_json, None, false).unwrap();
+        assert_eq!(summary.custom_categories_count, 1);
+        assert!(db.get_global_kv(KV_CUSTOM_CATEGORIES).unwrap().is_none());
+
+        // Re-importing a config replaces `from = "config"` entries while preserving `from = "custom"` entries.
+        let mut settings = db.load_settings().unwrap();
+        assert_eq!(settings.custom_categories.len(), 2);
+        assert!(settings.custom_categories.iter().any(|c| c.name == "我的片单"));
+        assert!(settings.custom_categories.iter().any(|c| c.name == "4K专区"));
+
+        // User deletes all custom categories in Settings — they must stay deleted.
+        settings.custom_categories.clear();
+        db.save_settings(&settings).unwrap();
+        assert!(db.load_settings().unwrap().custom_categories.is_empty());
+        assert!(db.get_global_kv(KV_CUSTOM_CATEGORIES).unwrap().is_none());
     }
 
     #[tokio::test]

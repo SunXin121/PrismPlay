@@ -2,7 +2,6 @@ use crate::ad_filter::DEFAULT_CUSTOM_AD_FILTER_TEMPLATE;
 use crate::cms::{
     apply_config_file, cms_video_to_unified_session, export_current_config_json,
 };
-use crate::commands::AppState;
 use crate::error::{AppError, AppResult};
 use crate::models::{
     AdFilterConfig, AdFilterTestResult, AppSettings, CmsCategoryNode, CmsPagedResult,
@@ -10,13 +9,13 @@ use crate::models::{
     ScriptResolvedPlayUrl, SourceScriptImportItem, SourceScriptRecord, SourceScriptSummary,
     SourceScriptTestResult, SourceValidationProgressEvent, SourceValidationResult,
     TvBoxBridgeConfigLoadResult, TvBoxBridgeCredentialStatus, TvBoxBridgeLoadedSite,
-    TvBoxBridgeOverview, TvBoxBridgePlayResult, TvBoxBridgeProbeItem, TvBoxBridgeProbeResult,
-    TvBoxBridgeSiteConfig, TvBoxBridgeSiteInfo, UnifiedPlaySession, UnifiedSourceListItem,
-    VideoSourceConfig,
+    TvBoxBridgeOverview, TvBoxBridgePlayResult, TvBoxBridgeSiteConfig, TvBoxBridgeSiteInfo,
+    UnifiedPlaySession, UnifiedSourceListItem, VideoSourceConfig,
 };
 use crate::script_engine::{
     build_script_source_key, parse_script_source_value, DEFAULT_SOURCE_SCRIPT_TEMPLATE,
 };
+use crate::state::AppState;
 use crate::tvbox::{
     build_site_catalog, build_tvbox_source_value, clear_tvbox_associations,
     count_synced_tvbox_lives, get_active_config_url, is_local_site_api, is_searchable_site,
@@ -1318,40 +1317,6 @@ pub async fn tvbox_resolve_play(
         .tvbox
         .resolve_play(&ep, site_key.trim(), &flag, &episode_id, state.proxy.port())
         .await
-}
-
-#[tauri::command]
-pub async fn tvbox_probe_lines(
-    state: State<'_, AppState>,
-    items: Vec<TvBoxBridgeProbeItem>,
-) -> AppResult<Vec<TvBoxBridgeProbeResult>> {
-    let settings = state.db.load_settings()?;
-    let ep = resolve_endpoint(&settings.sources.tvbox_bridge, true)
-        .ok_or_else(|| AppError::msg("TVBox 桥接未启用"))?;
-    let blocked: HashSet<&str> = settings
-        .sources
-        .tvbox_bridge
-        .blocked_local_sites
-        .iter()
-        .map(String::as_str)
-        .collect();
-    let permitted: HashSet<String> = settings
-        .sources
-        .tvbox_bridge
-        .sites
-        .iter()
-        .filter(|s| {
-            s.enabled
-                && !s.unsupported
-                && !blocked.contains(s.key.as_str())
-                && !s.api.as_deref().is_some_and(is_local_site_api)
-        })
-        .map(|s| s.key.clone())
-        .collect();
-    Ok(state
-        .tvbox
-        .probe_batch(&ep, &permitted, items, state.proxy.port())
-        .await)
 }
 
 #[derive(Debug, Clone, Serialize)]

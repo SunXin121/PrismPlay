@@ -25,6 +25,7 @@ pub mod netdisk_commands;
 pub mod notifications;
 pub mod pancheck;
 pub mod pansou;
+pub mod playback;
 pub mod player_commands;
 pub mod proxy;
 pub mod quark;
@@ -35,6 +36,7 @@ pub mod shader;
 pub mod source_commands;
 pub mod speed_test;
 pub mod ssrf;
+pub mod state;
 pub mod subtitle;
 pub mod system_commands;
 pub mod tmdb;
@@ -46,7 +48,6 @@ pub mod web_live;
 use ad_filter::AdFilterService;
 use anime_schedule::AnimeScheduleService;
 use cms::CmsService;
-use commands::AppState;
 use danmaku::DanmakuService;
 use db::Database;
 use douban::DoubanService;
@@ -64,6 +65,7 @@ use scheduler::{register_builtin_tasks, EventEmitter, TaskScheduler};
 use script_engine::ScriptEngineService;
 use search_stream::SearchStreamManager;
 use speed_test::SpeedTestService;
+use state::{resolve_theme_bg_rgb, AppState};
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
@@ -268,19 +270,8 @@ pub fn run() {
             let speed_test = Arc::new(SpeedTestService::new()?);
             let mpv = Arc::new(MpvController::new(app.handle().clone()));
             if let Ok(saved) = db.load_settings() {
-                if saved.theme == "light" {
-                    embedded_mpv::set_webview_idle_background(
-                        248.0 / 255.0,
-                        250.0 / 255.0,
-                        252.0 / 255.0,
-                    );
-                } else {
-                    embedded_mpv::set_webview_idle_background(
-                        5.0 / 255.0,
-                        8.0 / 255.0,
-                        13.0 / 255.0,
-                    );
-                }
+                let (r, g, b) = resolve_theme_bg_rgb(&saved);
+                embedded_mpv::set_webview_idle_background(r, g, b);
             }
             let resource_dir = app.path().resource_dir().ok();
             if let Some(main_win) = app.get_webview_window("main") {
@@ -384,7 +375,6 @@ pub fn run() {
             commands::quark_get_session,
             commands::quark_get_session_unified,
             commands::quark_transfer_share,
-            commands::quark_check_links,
             commands::quark_list_saved_files,
             commands::quark_delete_saved_files,
             commands::quark_run_lru_cleanup,
@@ -392,15 +382,12 @@ pub fn run() {
             commands::quark_download_subtitle,
             commands::play_quark_episode,
             commands::mpv_play_media,
-            commands::proxy_register_profile,
-            commands::proxy_build_url,
             commands::get_proxy_stats,
             commands::clear_proxy_cache,
             commands::mpv_detect,
             commands::mpv_set_viewport,
             commands::mpv_get_state,
             commands::mpv_toggle_pause,
-            commands::mpv_set_pause,
             commands::mpv_seek,
             commands::mpv_set_volume,
             commands::mpv_toggle_mute,
@@ -445,19 +432,12 @@ pub fn run() {
             commands::remove_search_history,
             commands::clear_search_history,
             commands::get_skip_config,
-            commands::list_skip_configs,
             commands::save_skip_config,
-            commands::delete_skip_config,
             commands::get_episode_filter_config,
             commands::save_episode_filter_config,
-            commands::delete_episode_filter_config,
             commands::get_episode_title_correction,
             commands::save_episode_title_correction,
             commands::delete_episode_title_correction,
-            commands::get_global_kv,
-            commands::set_global_kv,
-            commands::delete_global_kv,
-            commands::list_global_kv_prefix,
             commands::scheduler_list_tasks,
             commands::scheduler_update_task,
             commands::scheduler_trigger_task,
@@ -501,7 +481,6 @@ pub fn run() {
             source_commands::tvbox_load_site,
             source_commands::tvbox_sync_lives,
             source_commands::tvbox_resolve_play,
-            source_commands::tvbox_probe_lines,
             source_commands::tvbox_get_credentials,
             source_commands::tvbox_set_netdisk_credential,
             source_commands::tvbox_set_bili_credential,
@@ -516,7 +495,6 @@ pub fn run() {
             discover_commands::douban_list,
             discover_commands::douban_detail,
             discover_commands::douban_search,
-            discover_commands::douban_recommendations,
             discover_commands::douban_comments,
             discover_commands::douban_clear_cache,
             discover_commands::anime_test_connection,
@@ -532,7 +510,6 @@ pub fn run() {
             discover_commands::home_banner,
             discover_commands::home_hot_duanju,
             discover_commands::list_custom_categories,
-            discover_commands::save_custom_categories,
             discover_commands::search_stream_start,
             discover_commands::search_stream_cancel,
             discover_commands::search_stream_clear_cache,
@@ -540,14 +517,11 @@ pub fn run() {
             discover_commands::get_metadata_correction,
             discover_commands::save_metadata_correction,
             discover_commands::delete_metadata_correction,
-            discover_commands::list_metadata_corrections,
             // Phase 3: Speed Probe, Subtitles, Danmaku Heatmap & Update Check
             player_commands::player_probe_sources,
-            player_commands::player_clear_speed_cache,
             player_commands::player_prefetch_stream,
             player_commands::player_extract_thumbnail,
             player_commands::subtitle_prepare_and_load,
-            player_commands::subtitle_convert_file,
             player_commands::mpv_set_sub_delay,
             player_commands::mpv_set_sub_scale,
             player_commands::mpv_set_sub_pos,
@@ -562,8 +536,6 @@ pub fn run() {
             player_commands::remove_favorites_batch,
             player_commands::cleanup_old_play_records,
             // Phase 4: Multi-Netdisk & Pancheck
-            netdisk_commands::netdisk_detect_link,
-            netdisk_commands::netdisk_configured_providers,
             netdisk_commands::netdisk_validate_provider,
             netdisk_commands::netdisk_open_share,
             netdisk_commands::netdisk_get_session,
@@ -576,7 +548,6 @@ pub fn run() {
             netdisk_commands::pancheck_status,
             netdisk_commands::pancheck_cancel,
             netdisk_commands::pancheck_check_one,
-            netdisk_commands::pancheck_clear_cache,
             // Phase 5: IPTV Live, EPG, Web Live & Short Dramas (T5.1 ~ T5.7)
             live_commands::iptv_list_sources,
             live_commands::iptv_save_source,
@@ -610,10 +581,9 @@ pub fn run() {
             download_commands::download_find_local_file,
             download_commands::download_clear_completed,
             download_commands::download_get_root_dir,
-            // Phase 7: Notifications, Local Prefs Sync, Migration, Reset, Version & moontv:// Protocol
+            // Phase 7: Notifications, Local Prefs Sync, Migration, Reset, Version & prismplay:// Protocol
             system_commands::notification_list,
             system_commands::notification_unread_count,
-            system_commands::notification_create,
             system_commands::notification_mark_read,
             system_commands::notification_mark_all_read,
             system_commands::notification_delete,
@@ -623,7 +593,6 @@ pub fn run() {
             system_commands::local_prefs_save,
             system_commands::migration_export_to_file,
             system_commands::migration_import_from_file,
-            system_commands::migration_import_json,
             system_commands::system_factory_reset,
             system_commands::system_get_app_meta,
             system_commands::system_check_version,

@@ -33,13 +33,13 @@ Baseline: `5ca135c` (`main`, v1.1.0) — Frontend `pnpm build` OK, Rust `93/93` 
 - [x] Make application exit teardown in `lib.rs` idempotent (`AtomicBool` guard so `WindowEvent::Destroyed` + `RunEvent::Exit` run once) and log auto-scheduled task failures at `warn!` instead of `debug!`
 
 ### Batch 3: Rust Persistence Integrity, SSoT Convergence, Modularization & IPC Cleanup (`B2` & `B4`)
-- [ ] Non-destructive `Database::load_settings` (JSON field merge over `AppSettings::default()` with `warn!` logging instead of destructive `.unwrap_or_default()`) + fix `BUILTIN_DANMAKU_API_BASE` default clarity
-- [ ] Eliminate `custom_categories` vs `KV_CUSTOM_CATEGORIES` resurrection bug (migrate legacy KV once into `AppSettings.custom_categories`)
-- [ ] Wrap multi-write DB operations, `factory_reset`, and `migration::import_backup` in explicit SQLite transactions; remove filesystem `.exists()` check from under DB mutex lock in `list_offline_episodes`; make shutdown `checkpoint_and_shrink` acquire lock reliably
-- [ ] Extract `state.rs` (`AppState` + `invalidate_runtime_caches()`), wire cache invalidation into `save_settings`, `migration_import_*`, and `system_factory_reset`, and synchronize `subscription.auto_update` <-> scheduler `config_subscription` task across all entrypoints
-- [ ] Extract canonical `playback_launch` service eliminating 4x duplicated proxy-wrap + cache-clear + `mpv.launch_or_load` code across `commands`, `netdisk_commands`, and `live_commands`
-- [ ] Modularize oversized Rust monoliths (`models/`, `db/`, `commands/`, `proxy/`, `script_engine/` with externalized `bootstrap.js`, `douban/` with extracted `banner.rs`) while keeping public module contracts clean
-- [ ] Delete verified zero-caller dead Tauri commands (including raw `*_global_kv` and `subtitle_convert_file`) in lockstep with `src/lib/api.ts`
+- [x] Non-destructive `Database::load_settings` (JSON field merge over `AppSettings::default()` with `warn!` logging instead of destructive `.unwrap_or_default()`) + fix `BUILTIN_DANMAKU_API_BASE` default clarity
+- [x] Eliminate `custom_categories` vs `KV_CUSTOM_CATEGORIES` resurrection bug (migrate legacy KV once inside `Database::load_settings` into `AppSettings.custom_categories` and purge KV)
+- [x] Wrap multi-write DB operations, `factory_reset`, and `migration::import_backup` in explicit SQLite savepoints via `ReentrantMutex`; remove filesystem `.exists()` check from under DB mutex lock in `list_offline_episodes`; make shutdown `checkpoint_and_shrink` acquire lock reliably (`try_lock_for(2s)`)
+- [x] Extract `state.rs` (`AppState` + `sync_after_settings_mutation()` + `resolve_theme_bg_rgb()`), wire cache invalidation into `save_settings`, `migration_import_*`, and `system_factory_reset`, and synchronize `subscription.auto_update` <-> scheduler `config_subscription` task across all entrypoints
+- [x] Extract canonical `playback.rs` (`launch_media_on_mpv`) service eliminating duplicated proxy-wrap + cache-clear + `mpv.launch_or_load` code across `commands`, `netdisk_commands`, and `live_commands`
+- [x] Externalize 415-line inline JS runtime from `script_engine.rs` into `script_engine_bootstrap.js`
+- [x] Delete 22 verified zero-caller dead Tauri commands (plus orphaned service methods & models) in lockstep with `src/lib/api.ts`
 
 ### Batch 4: Frontend Strict Contracts, Platform Adapters & Settings SSoT (`F1`)
 - [ ] Enable `"noUnusedLocals": true` and `"noUnusedParameters": true` in `tsconfig.json`

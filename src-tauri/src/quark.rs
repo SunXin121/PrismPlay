@@ -6,13 +6,13 @@ use crate::filename::{
 };
 use crate::media_util::{decode_base58_json, encode_base58_json};
 use crate::models::{
-    QuarkLinkCheckResult, QuarkPlayUrlItem, QuarkSessionInfo, QuarkSettings, QuarkShareFile,
-    QuarkSubtitleFile, QuarkTransferResult, SavedQuarkFileRecord,
+    QuarkPlayUrlItem, QuarkSessionInfo, QuarkSettings, QuarkShareFile, QuarkSubtitleFile,
+    QuarkTransferResult, SavedQuarkFileRecord,
 };
 use chrono::Utc;
 use parking_lot::RwLock;
 use regex::Regex;
-use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE, COOKIE, ORIGIN, REFERER, USER_AGENT};
+use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE, COOKIE, REFERER, USER_AGENT};
 use reqwest::{Client, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -1342,162 +1342,6 @@ impl QuarkService {
         }
         info!("[quark] LRU auto cleanup deleting {} temp files", to_delete.len());
         self.delete_drive_files(&settings.cookie, &to_delete).await
-    }
-
-    /// Cookie-less share link validity check (same approach as MoonTVPlus pancheck).
-    pub async fn check_share_link_valid(&self, raw_url: &str, passcode: &str) -> QuarkLinkCheckResult {
-        let share = match parse_share_url(raw_url, passcode) {
-            Ok(s) => s,
-            Err(e) => {
-                return QuarkLinkCheckResult {
-                    url: raw_url.to_string(),
-                    valid: false,
-                    title: None,
-                    reason: Some(e.to_string()),
-                };
-            }
-        };
-
-        let token_url = format!("{QUARK_SHARE_API_BASE}/share/sharepage/token?{QUARK_QUERY}");
-        let token_res = self
-            .http
-            .post(&token_url)
-            .header(CONTENT_TYPE, "application/json")
-            .header(ORIGIN, "https://pan.quark.cn")
-            .header(REFERER, QUARK_REFERER)
-            .header(USER_AGENT, QUARK_PC_UA)
-            .json(&json!({ "pwd_id": share.pwd_id, "passcode": share.passcode }))
-            .timeout(Duration::from_secs(12))
-            .send()
-            .await;
-
-        let token_json: Value = match token_res {
-            Ok(r) => match r.json().await {
-                Ok(v) => v,
-                Err(e) => {
-                    return QuarkLinkCheckResult {
-                        url: raw_url.to_string(),
-                        valid: false,
-                        title: None,
-                        reason: Some(format!("解析响应失败: {e}")),
-                    };
-                }
-            },
-            Err(e) => {
-                return QuarkLinkCheckResult {
-                    url: raw_url.to_string(),
-                    valid: false,
-                    title: None,
-                    reason: Some(format!("请求失败: {e}")),
-                };
-            }
-        };
-
-        let code = token_json.get("code").and_then(Value::as_i64).unwrap_or(-1);
-        let status = token_json.get("status").and_then(Value::as_i64).unwrap_or(-1);
-        if code != 0 && code != 200 && status != 200 {
-            let reason = token_json
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("链接已失效或需要提取码")
-                .to_string();
-            return QuarkLinkCheckResult {
-                url: raw_url.to_string(),
-                valid: false,
-                title: None,
-                reason: Some(reason),
-            };
-        }
-
-        let stoken = token_json
-            .pointer("/data/stoken")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let title = token_json
-            .pointer("/data/title")
-            .and_then(Value::as_str)
-            .map(ToString::to_string);
-
-        if stoken.is_empty() {
-            return QuarkLinkCheckResult {
-                url: raw_url.to_string(),
-                valid: false,
-                title,
-                reason: Some("未返回 stoken".to_string()),
-            };
-        }
-
-        let detail_query = {
-            let mut qs = url::form_urlencoded::Serializer::new(String::new());
-            qs.append_pair("pwd_id", &share.pwd_id)
-                .append_pair("stoken", stoken)
-                .append_pair("ver", "2")
-                .append_pair("pr", "ucpro");
-            qs.finish()
-        };
-        let detail_url = format!(
-            "{QUARK_DRIVE_API_BASE}/share/sharepage/detail?{detail_query}"
-        );
-        match self
-            .http
-            .get(&detail_url)
-            .header(ORIGIN, "https://pan.quark.cn")
-            .header(REFERER, QUARK_REFERER)
-            .timeout(Duration::from_secs(12))
-            .send()
-            .await
-        {
-            Ok(r) if r.status().is_success() => {
-                if let Ok(v) = r.json::<Value>().await {
-                    let ok = v.get("code").and_then(Value::as_i64) == Some(0)
-                        || v.get("status").and_then(Value::as_i64) == Some(200);
-                    let empty = v
-                        .pointer("/data/list")
-                        .and_then(Value::as_array)
-                        .map(|a| a.is_empty())
-                        .unwrap_or(false);
-                    if ok && !empty {
-                        return QuarkLinkCheckResult {
-                            url: raw_url.to_string(),
-                            valid: true,
-                            title,
-                            reason: None,
-                        };
-                    }
-                    return QuarkLinkCheckResult {
-                        url: raw_url.to_string(),
-                        valid: false,
-                        title,
-                        reason: Some(if empty {
-                            "分享目录为空".to_string()
-                        } else {
-                            v.get("message")
-                                .and_then(Value::as_str)
-                                .unwrap_or("已失效")
-                                .to_string()
-                        }),
-                    };
-                }
-                QuarkLinkCheckResult {
-                    url: raw_url.to_string(),
-                    valid: true,
-                    title,
-                    reason: None,
-                }
-            }
-            Ok(r) => QuarkLinkCheckResult {
-                url: raw_url.to_string(),
-                valid: false,
-                title,
-                reason: Some(format!("HTTP {}", r.status())),
-            },
-            Err(e) => QuarkLinkCheckResult {
-                url: raw_url.to_string(),
-                valid: false,
-                title,
-                reason: Some(e.to_string()),
-            },
-        }
     }
 }
 

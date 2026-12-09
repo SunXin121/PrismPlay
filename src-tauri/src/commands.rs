@@ -1,70 +1,21 @@
-use crate::ad_filter::AdFilterService;
-use crate::anime_schedule::AnimeScheduleService;
-use crate::cms::CmsService;
-use crate::danmaku::DanmakuService;
-use crate::db::Database;
-use crate::douban::DoubanService;
-use crate::downloader::DownloadManager;
 use crate::error::{AppError, AppResult};
-use crate::iptv::IptvService;
+use crate::m3u8::looks_like_m3u8_url;
 use crate::models::{
     AppSettings, DanmakuAnime, DanmakuCacheStats, DanmakuEpisode, DanmakuFilterRule,
     DanmakuLoadedInfo, DanmakuMatchItem, DanmakuMemoryRecord, DanmakuSettings, DatabaseInfo,
-    EmbeddedViewportRect, EpisodeFilterConfig, EpisodeTitleCorrection, FavoriteItem, GlobalKvEntry,
-    MediaHttpHeaders, MpvDetectInfo, MpvPlayMediaRequest, MpvPlayMediaResponse, MpvState,
-    PansouSearchResult, PlayRecord, ProxyStats, QuarkLinkCheckResult, QuarkPlayUrlItem,
-    QuarkSessionInfo, QuarkTransferResult, SavedQuarkFileRecord, ScheduledTaskInfo,
-    ScheduledTaskLogEntry, ScheduledTaskTriggerResult, SkipConfig, TmdbDetail, TmdbEpisode,
-    TmdbPagedResult, UnifiedPlaySession,
+    EmbeddedViewportRect, EpisodeFilterConfig, EpisodeTitleCorrection, FavoriteItem,
+    MpvDetectInfo, MpvPlayMediaRequest, MpvPlayMediaResponse, MpvState, PansouSearchResult,
+    PlayRecord, ProxyStats, QuarkPlayUrlItem, QuarkSessionInfo, QuarkTransferResult,
+    SavedQuarkFileRecord, ScheduledTaskInfo, ScheduledTaskLogEntry, ScheduledTaskTriggerResult,
+    SkipConfig, TmdbDetail, TmdbEpisode, TmdbPagedResult, UnifiedPlaySession,
 };
-use crate::mpv::{MpvController, PlayLaunchOptions};
-use crate::netdisk::NetDiskManager;
-use crate::notifications::NotificationService;
-use crate::pancheck::PancheckService;
-use crate::pansou::PansouService;
-use crate::proxy::LocalProxyServer;
-use crate::quark::{assert_cookie_safe, QuarkService};
-use crate::scheduler::TaskScheduler;
-use crate::script_engine::ScriptEngineService;
-use crate::search_stream::SearchStreamManager;
-use crate::speed_test::SpeedTestService;
-use crate::tmdb::TmdbService;
-use crate::tvbox::{clear_tvbox_associations, TvBoxService};
-use crate::web_live::WebLiveService;
+use crate::playback::{launch_media_on_mpv, MediaLaunchSpec, ProxyRouting};
+use crate::quark::assert_cookie_safe;
+pub use crate::state::AppState;
+use crate::tvbox::clear_tvbox_associations;
 use chrono::Utc;
-use futures_util::stream::{self, StreamExt};
 use serde::Serialize;
-use std::path::PathBuf;
-use std::sync::Arc;
 use tauri::State;
-
-pub struct AppState {
-    pub db: Arc<Database>,
-    pub quark: Arc<QuarkService>,
-    pub netdisk: Arc<NetDiskManager>,
-    pub pancheck: Arc<PancheckService>,
-    pub iptv: Arc<IptvService>,
-    pub web_live: Arc<WebLiveService>,
-    pub downloader: Arc<DownloadManager>,
-    pub cms: Arc<CmsService>,
-    pub scripts: Arc<ScriptEngineService>,
-    pub tvbox: Arc<TvBoxService>,
-    pub ad_filter: Arc<AdFilterService>,
-    pub proxy: LocalProxyServer,
-    pub scheduler: TaskScheduler,
-    pub pansou: Arc<PansouService>,
-    pub danmaku: Arc<DanmakuService>,
-    pub tmdb: Arc<TmdbService>,
-    pub douban: Arc<DoubanService>,
-    pub anime: Arc<AnimeScheduleService>,
-    pub search_stream: Arc<SearchStreamManager>,
-    pub speed_test: Arc<SpeedTestService>,
-    pub mpv: Arc<MpvController>,
-    pub subtitle_cache_dir: PathBuf,
-    pub thumb_cache_dir: PathBuf,
-    pub notifications: Arc<NotificationService>,
-    pub pending_deep_link: parking_lot::Mutex<Option<crate::models::DeepLinkAction>>,
-}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -102,16 +53,10 @@ pub async fn save_settings(state: State<'_, AppState>, mut settings: AppSettings
     if !settings.sources.tvbox_bridge.enabled
         || settings.sources.tvbox_bridge.config_url.trim().is_empty()
     {
-        let _ = clear_tvbox_associations(&state.db, &mut settings);
+        clear_tvbox_associations(&state.db, &mut settings)?;
     }
-    state.quark.clear_runtime_cookie_cache();
-    state.netdisk.clear_auth_caches();
-    state.pansou.clear_token().await;
-    state.ad_filter.reload_from(settings.sources.ad_filter.clone());
-    state.douban.clear_cache();
-    state.anime.clear_cache();
-    state.tmdb.clear_cache();
     state.db.save_settings(&settings)?;
+    state.sync_after_settings_mutation(&settings).await;
     Ok(settings)
 }
 
@@ -217,23 +162,6 @@ pub async fn quark_transfer_share(
             &target,
         )
         .await
-}
-
-#[tauri::command]
-pub async fn quark_check_links(
-    state: State<'_, AppState>,
-    links: Vec<(String, String)>, // (url, passcode)
-) -> AppResult<Vec<QuarkLinkCheckResult>> {
-    let quark = state.quark.clone();
-    let results: Vec<QuarkLinkCheckResult> = stream::iter(links)
-        .map(|(url, pwd)| {
-            let q = quark.clone();
-            async move { q.check_share_link_valid(&url, &pwd).await }
-        })
-        .buffer_unordered(4)
-        .collect()
-        .await;
-    Ok(results)
 }
 
 #[tauri::command]
@@ -383,24 +311,22 @@ pub async fn play_quark_episode(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| format!("{} - {}", session.title, file.display_title));
 
-    // Release previous episode's stream chunks before opening a new playback session
-    state.proxy.clear_stream_cache();
-    crate::trim_process_memory();
-
-    let outcome = state
-        .mpv
-        .launch_or_load(PlayLaunchOptions {
-            stream_url: stream_url.clone(),
+    let (_, outcome) = launch_media_on_mpv(
+        &state,
+        MediaLaunchSpec {
+            raw_url: &stream_url,
             title,
             session_id: session_id.clone(),
             episode_index,
             start_sec: start_sec.unwrap_or(0.0),
             subtitle_paths: downloaded_subtitles.clone(),
             danmaku_ass_path,
-            headers: None,
             is_live: false,
-        })
-        .await?;
+            active_quality: active_quality.clone(),
+            routing: ProxyRouting::Direct { headers: None },
+        },
+    )
+    .await?;
 
     // Background LRU cleanup (never delete currently playing saved_fid)
     let cleaned = state
@@ -430,78 +356,18 @@ pub async fn mpv_play_media(
     state: State<'_, AppState>,
     request: MpvPlayMediaRequest,
 ) -> AppResult<MpvPlayMediaResponse> {
-    let raw_url = request.url.trim();
+    let raw_url = request.url.trim().to_string();
     if raw_url.is_empty() {
         return Err(AppError::msg("播放地址不能为空"));
     }
 
     let is_http = raw_url.starts_with("http://") || raw_url.starts_with("https://");
-    let lower = raw_url.to_ascii_lowercase();
     let mode = request
         .proxy_mode
         .as_deref()
         .map(str::trim)
         .unwrap_or("none")
         .to_ascii_lowercase();
-
-    let mut proxied = false;
-    let mut proxy_token: Option<String> = None;
-    let mut mpv_headers = request.headers.clone();
-
-    let effective_url = if is_http && matches!(mode.as_str(), "stream" | "vod_m3u8" | "live_m3u8") {
-        let headers_cfg = request.headers.clone().unwrap_or_default();
-        let token = state
-            .proxy
-            .register_profile(headers_cfg, request.allow_private_proxy, None, None);
-        let built = match mode.as_str() {
-            "vod_m3u8" => state.proxy.build_m3u8_proxy_url(
-                false,
-                raw_url,
-                request.source_key.as_deref(),
-                Some(&token),
-            ),
-            "live_m3u8" => state.proxy.build_m3u8_proxy_url(
-                true,
-                raw_url,
-                request.source_key.as_deref(),
-                Some(&token),
-            ),
-            _ => state.proxy.build_stream_proxy_url(raw_url, Some(&token), None),
-        };
-        proxied = true;
-        proxy_token = Some(token);
-        // Proxy already injects headers upstream, so don't duplicate sensitive cookies to loopback
-        mpv_headers = None;
-        built
-    } else if is_http && mode == "auto" && (lower.contains(".m3u8") || lower.contains(".m3u")) {
-        let is_already_local_proxy =
-            lower.starts_with(&format!("http://127.0.0.1:{}/", state.proxy.port()));
-        let needs_headers_proxy = request.headers.as_ref().is_some_and(|h| !h.is_empty());
-        let needs_ad_filter_proxy = !request.is_live && state.ad_filter.is_enabled();
-        // Route M3U8 through local proxy when custom headers are present OR VOD M3U8 ad filtering is enabled
-        if !is_already_local_proxy && (needs_headers_proxy || needs_ad_filter_proxy) {
-            let token = state.proxy.register_profile(
-                request.headers.clone().unwrap_or_default(),
-                request.allow_private_proxy,
-                None,
-                None,
-            );
-            let built = state.proxy.build_m3u8_proxy_url(
-                request.is_live,
-                raw_url,
-                request.source_key.as_deref(),
-                Some(&token),
-            );
-            proxied = true;
-            proxy_token = Some(token);
-            mpv_headers = None;
-            built
-        } else {
-            raw_url.to_string()
-        }
-    } else {
-        raw_url.to_string()
-    };
 
     let title = if request.title.trim().is_empty() {
         raw_url
@@ -514,95 +380,70 @@ pub async fn mpv_play_media(
         request.title.trim().to_string()
     };
 
-    state.proxy.clear_stream_cache();
-    crate::trim_process_memory();
-
-    let outcome = state
-        .mpv
-        .launch_or_load(PlayLaunchOptions {
-            stream_url: effective_url.clone(),
-            title,
-            session_id: request.session_id.clone(),
-            episode_index: request.episode_index,
-            start_sec: if request.is_live {
-                0.0
-            } else {
-                request.start_sec.unwrap_or(0.0).max(0.0)
-            },
-            subtitle_paths: request.subtitles,
-            danmaku_ass_path: request.danmaku_ass_path,
-            headers: mpv_headers,
-            is_live: request.is_live,
-        })
-        .await?;
-
     let active_quality = request
         .quality_label
+        .clone()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| {
             if request.is_live {
                 "直播".to_string()
             } else if !is_http {
                 "本地".to_string()
-            } else if lower.contains(".m3u8") {
+            } else if looks_like_m3u8_url(&raw_url) {
                 "HLS".to_string()
             } else {
                 "直链".to_string()
             }
         });
 
-    Ok(MpvPlayMediaResponse {
-        stream_url: effective_url,
-        original_url: raw_url.to_string(),
-        proxied,
-        proxy_token,
-        active_quality,
-        embedded_active: outcome.embedded_active,
-        backend_used: outcome.backend_used,
-        fallback_notice: outcome.fallback_notice,
-    })
-}
-
-#[tauri::command]
-pub async fn proxy_register_profile(
-    state: State<'_, AppState>,
-    headers: MediaHttpHeaders,
-    allow_private: Option<bool>,
-) -> AppResult<String> {
-    Ok(state
-        .proxy
-        .register_profile(headers, allow_private.unwrap_or(false), None, None))
-}
-
-#[tauri::command]
-pub async fn proxy_build_url(
-    state: State<'_, AppState>,
-    kind: String, // "image" | "stream" | "vod_m3u8" | "live_m3u8"
-    url: String,
-    source: Option<String>,
-    token: Option<String>,
-    filename: Option<String>,
-) -> AppResult<String> {
-    let target = url.trim();
-    if target.is_empty() {
-        return Err(AppError::msg("代理 URL 不能为空"));
-    }
-    let out = match kind.as_str() {
-        "image" => state
-            .proxy
-            .build_image_proxy_url(target, source.as_deref(), token.as_deref()),
-        "stream" => state
-            .proxy
-            .build_stream_proxy_url(target, token.as_deref(), filename.as_deref()),
-        "vod_m3u8" => state
-            .proxy
-            .build_m3u8_proxy_url(false, target, source.as_deref(), token.as_deref()),
-        "live_m3u8" => state
-            .proxy
-            .build_m3u8_proxy_url(true, target, source.as_deref(), token.as_deref()),
-        other => return Err(AppError::msg(format!("未知代理类型: {other}"))),
+    let source_key = request.source_key.as_deref();
+    let routing = match mode.as_str() {
+        "stream" => ProxyRouting::ForceStream {
+            headers: request.headers.clone().unwrap_or_default(),
+            allow_private: request.allow_private_proxy,
+            filename_hint: None,
+        },
+        "vod_m3u8" => ProxyRouting::ForceM3u8 {
+            is_live: false,
+            source_key,
+            headers: request.headers.clone().unwrap_or_default(),
+            allow_private: request.allow_private_proxy,
+        },
+        "live_m3u8" => ProxyRouting::ForceM3u8 {
+            is_live: true,
+            source_key,
+            headers: request.headers.clone().unwrap_or_default(),
+            allow_private: request.allow_private_proxy,
+        },
+        "auto" => ProxyRouting::AutoVodOrLive {
+            is_live: request.is_live,
+            source_key,
+            headers: request.headers.clone(),
+            allow_private: request.allow_private_proxy,
+        },
+        _ => ProxyRouting::Direct {
+            headers: request.headers.clone(),
+        },
     };
-    Ok(out)
+
+    let (resp, _) = launch_media_on_mpv(
+        &state,
+        MediaLaunchSpec {
+            raw_url: &raw_url,
+            title,
+            session_id: request.session_id,
+            episode_index: request.episode_index,
+            start_sec: request.start_sec.unwrap_or(0.0),
+            subtitle_paths: request.subtitles,
+            danmaku_ass_path: request.danmaku_ass_path,
+            is_live: request.is_live,
+            active_quality,
+            routing,
+        },
+    )
+    .await?;
+
+    Ok(resp)
 }
 
 #[tauri::command]
@@ -640,11 +481,6 @@ pub async fn mpv_get_state(state: State<'_, AppState>) -> AppResult<MpvState> {
 #[tauri::command]
 pub async fn mpv_toggle_pause(state: State<'_, AppState>) -> AppResult<()> {
     state.mpv.toggle_pause().await
-}
-
-#[tauri::command]
-pub async fn mpv_set_pause(state: State<'_, AppState>, paused: bool) -> AppResult<()> {
-    state.mpv.set_pause(paused).await
 }
 
 #[tauri::command]
@@ -1074,21 +910,11 @@ pub async fn get_skip_config(
 }
 
 #[tauri::command]
-pub async fn list_skip_configs(state: State<'_, AppState>) -> AppResult<Vec<SkipConfig>> {
-    state.db.list_skip_configs()
-}
-
-#[tauri::command]
 pub async fn save_skip_config(
     state: State<'_, AppState>,
     config: SkipConfig,
 ) -> AppResult<SkipConfig> {
     state.db.save_skip_config(&config)
-}
-
-#[tauri::command]
-pub async fn delete_skip_config(state: State<'_, AppState>, key: String) -> AppResult<()> {
-    state.db.delete_skip_config(&key)
 }
 
 #[tauri::command]
@@ -1105,14 +931,6 @@ pub async fn save_episode_filter_config(
     config: EpisodeFilterConfig,
 ) -> AppResult<EpisodeFilterConfig> {
     state.db.save_episode_filter_config(&config)
-}
-
-#[tauri::command]
-pub async fn delete_episode_filter_config(
-    state: State<'_, AppState>,
-    key: String,
-) -> AppResult<()> {
-    state.db.delete_episode_filter_config(&key)
 }
 
 #[tauri::command]
@@ -1139,33 +957,6 @@ pub async fn delete_episode_title_correction(
     state.db.delete_episode_title_correction(&key)
 }
 
-#[tauri::command]
-pub async fn get_global_kv(state: State<'_, AppState>, key: String) -> AppResult<Option<String>> {
-    state.db.get_global_kv(&key)
-}
-
-#[tauri::command]
-pub async fn set_global_kv(
-    state: State<'_, AppState>,
-    key: String,
-    value: String,
-) -> AppResult<()> {
-    state.db.set_global_kv(&key, &value)
-}
-
-#[tauri::command]
-pub async fn delete_global_kv(state: State<'_, AppState>, key: String) -> AppResult<()> {
-    state.db.delete_global_kv(&key)
-}
-
-#[tauri::command]
-pub async fn list_global_kv_prefix(
-    state: State<'_, AppState>,
-    prefix: String,
-) -> AppResult<Vec<GlobalKvEntry>> {
-    state.db.list_global_kv_prefix(&prefix)
-}
-
 // ─── Background Task Scheduler (T0.6) ────────────────────────────────────────
 
 #[tauri::command]
@@ -1182,7 +973,18 @@ pub async fn scheduler_update_task(
     enabled: Option<bool>,
     interval_secs: Option<u64>,
 ) -> AppResult<ScheduledTaskInfo> {
-    state.scheduler.update_task(&task_id, enabled, interval_secs)
+    let info = state.scheduler.update_task(&task_id, enabled, interval_secs)?;
+    if task_id == "config_subscription" {
+        if let Some(en) = enabled {
+            if let Ok(mut settings) = state.db.load_settings() {
+                if settings.sources.subscription.auto_update != en {
+                    settings.sources.subscription.auto_update = en;
+                    let _ = state.db.save_settings(&settings);
+                }
+            }
+        }
+    }
+    Ok(info)
 }
 
 #[tauri::command]

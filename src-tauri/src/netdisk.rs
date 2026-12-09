@@ -431,38 +431,6 @@ impl NetDiskManager {
         }
     }
 
-    /// Return configured & enabled netdisk provider IDs (used by PanSou priority sorting T4.10).
-    pub fn configured_providers(settings: &AppSettings) -> Vec<String> {
-        let mut out = Vec::new();
-        if settings.quark.enabled && !settings.quark.cookie.trim().is_empty() {
-            out.push("quark".into());
-        }
-        let nd = &settings.netdisk;
-        if nd.uc.enabled && (!nd.uc.cookie.trim().is_empty() || !nd.uc.token.trim().is_empty()) {
-            out.push("uc".into());
-        }
-        if nd.baidu.enabled && !nd.baidu.cookie.trim().is_empty() {
-            out.push("baidu".into());
-        }
-        if nd.tianyi.enabled && !nd.tianyi.account.trim().is_empty() && !nd.tianyi.password.is_empty() {
-            out.push("tianyi".into());
-        }
-        if nd.pan123.enabled && !nd.pan123.account.trim().is_empty() && !nd.pan123.password.is_empty() {
-            out.push("pan123".into());
-            out.push("123".into());
-        }
-        if nd.cmcc.enabled && !nd.cmcc.authorization.trim().is_empty() {
-            out.push("cmcc".into());
-            out.push("mobile".into());
-            out.push("139".into());
-        }
-        if nd.pan115.enabled && !nd.pan115.cookie.trim().is_empty() {
-            out.push("pan115".into());
-            out.push("115".into());
-        }
-        out
-    }
-
     pub async fn validate_provider(&self, provider: &str, settings: &AppSettings) -> AppResult<String> {
         let p = normalize_provider_alias(provider);
         match p {

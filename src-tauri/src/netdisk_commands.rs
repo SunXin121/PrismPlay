@@ -1,31 +1,13 @@
-use crate::commands::AppState;
 use crate::error::AppResult;
 use crate::models::{
-    DetectedNetdiskLink, MpvPlayMediaResponse, NetdiskPlayUrlResult, NetdiskSavedFileRecord,
-    PancheckLinkInput, PancheckLinkResult, PancheckTaskStatus, UnifiedPlaySession,
+    MpvPlayMediaResponse, NetdiskPlayUrlResult, NetdiskSavedFileRecord, PancheckLinkInput,
+    PancheckLinkResult, PancheckTaskStatus, UnifiedPlaySession,
 };
-use crate::mpv::PlayLaunchOptions;
-use crate::netdisk::{detect_netdisk_share, NetDiskManager};
+use crate::playback::{launch_media_on_mpv, MediaLaunchSpec, ProxyRouting};
+use crate::state::AppState;
 use tauri::State;
 
 // ─── Multi-Netdisk (T4.1 ~ T4.8) ─────────────────────────────────────────────
-
-#[tauri::command]
-pub async fn netdisk_detect_link(
-    raw_text: String,
-    passcode: Option<String>,
-) -> AppResult<Option<DetectedNetdiskLink>> {
-    Ok(detect_netdisk_share(
-        &raw_text,
-        passcode.as_deref().unwrap_or(""),
-    ))
-}
-
-#[tauri::command]
-pub async fn netdisk_configured_providers(state: State<'_, AppState>) -> AppResult<Vec<String>> {
-    let settings = state.db.load_settings()?;
-    Ok(NetDiskManager::configured_providers(&settings))
-}
 
 #[tauri::command]
 pub async fn netdisk_validate_provider(
@@ -104,59 +86,48 @@ pub async fn netdisk_play_episode(
         .resolve_episode_play(&settings, &session_id, episode_index, quality.as_deref())
         .await?;
 
-    let mut proxied = false;
-    let mut proxy_token = None;
-    let mut mpv_headers = resolved.headers.clone();
-    let effective_url = if resolved.use_stream_proxy || resolved.headers.as_ref().is_some_and(|h| !h.is_empty()) {
-        let token = state.proxy.register_profile(
-            resolved.headers.clone().unwrap_or_default(),
-            false,
-            None,
-            None,
-        );
-        let built = state
-            .proxy
-            .build_stream_proxy_url(&resolved.url, Some(&token), None);
-        proxied = true;
-        proxy_token = Some(token);
-        mpv_headers = None;
-        built
-    } else {
-        resolved.url.clone()
-    };
-
     let title = display_title
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| format!("{} · 第 {} 集", resolved.provider.to_uppercase(), episode_index + 1));
+        .unwrap_or_else(|| {
+            format!(
+                "{} · 第 {} 集",
+                resolved.provider.to_uppercase(),
+                episode_index + 1
+            )
+        });
 
-    state.proxy.clear_stream_cache();
-    crate::trim_process_memory();
+    let needs_proxy =
+        resolved.use_stream_proxy || resolved.headers.as_ref().is_some_and(|h| !h.is_empty());
+    let routing = if needs_proxy {
+        ProxyRouting::ForceStream {
+            headers: resolved.headers.unwrap_or_default(),
+            allow_private: false,
+            filename_hint: None,
+        }
+    } else {
+        ProxyRouting::Direct {
+            headers: resolved.headers,
+        }
+    };
 
-    let outcome = state
-        .mpv
-        .launch_or_load(PlayLaunchOptions {
-            stream_url: effective_url.clone(),
+    let (resp, _) = launch_media_on_mpv(
+        &state,
+        MediaLaunchSpec {
+            raw_url: &resolved.url,
             title,
             session_id,
             episode_index,
-            start_sec: start_sec.unwrap_or(0.0).max(0.0),
+            start_sec: start_sec.unwrap_or(0.0),
             subtitle_paths: Vec::new(),
             danmaku_ass_path,
-            headers: mpv_headers,
             is_live: false,
-        })
-        .await?;
+            active_quality: resolved.active_quality,
+            routing,
+        },
+    )
+    .await?;
 
-    Ok(MpvPlayMediaResponse {
-        stream_url: effective_url,
-        original_url: resolved.url,
-        proxied,
-        proxy_token,
-        active_quality: resolved.active_quality,
-        embedded_active: outcome.embedded_active,
-        backend_used: outcome.backend_used,
-        fallback_notice: outcome.fallback_notice,
-    })
+    Ok(resp)
 }
 
 #[tauri::command]
@@ -234,10 +205,4 @@ pub async fn pancheck_check_one(
             force.unwrap_or(false),
         )
         .await)
-}
-
-#[tauri::command]
-pub async fn pancheck_clear_cache(state: State<'_, AppState>) -> AppResult<()> {
-    state.pancheck.clear_cache();
-    Ok(())
 }
