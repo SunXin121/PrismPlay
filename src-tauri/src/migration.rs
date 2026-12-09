@@ -106,14 +106,39 @@ fn import_desktop_backup(
         db.factory_reset(true)?;
     }
 
-    if let Some(sv) = obj.get("settings") {
-        if let Ok(parsed) = serde_json::from_value::<AppSettings>(sv.clone()) {
-            if strategy != "skip" {
-                db.save_settings(&parsed)?;
-                res.settings_imported = true;
+    for array_key in [
+        "videoSources",
+        "sourceScripts",
+        "playRecords",
+        "favorites",
+        "searchHistory",
+        "iptvSources",
+        "webLiveSources",
+    ] {
+        if let Some(val) = obj.get(array_key) {
+            if !val.is_null() && !val.is_array() {
+                return Err(AppError::msg(format!(
+                    "备份文件字段 `{array_key}` 格式错误（应为数组），已回滚覆盖操作"
+                )));
             }
-        } else {
-            res.warnings.push("settings 字段结构不完整，已跳过".into());
+        }
+    }
+
+    if let Some(sv) = obj.get("settings") {
+        if !sv.is_null() {
+            if !sv.is_object() {
+                return Err(AppError::msg(
+                    "备份文件 `settings` 字段格式错误（应为对象），已回滚覆盖操作",
+                ));
+            }
+            if let Ok(parsed) = serde_json::from_value::<AppSettings>(sv.clone()) {
+                if strategy != "skip" {
+                    db.save_settings(&parsed)?;
+                    res.settings_imported = true;
+                }
+            } else {
+                res.warnings.push("settings 字段结构不完整，已跳过".into());
+            }
         }
     }
 
@@ -348,6 +373,31 @@ fn import_moontvplus_web_pack(
         .or_else(|| scope.get("adminConfig"))
         .or_else(|| root.get("config"))
         .unwrap_or(scope);
+
+    let recognized = [
+        "SourceConfig",
+        "api_site",
+        "LiveConfig",
+        "SiteConfig",
+        "ThemeConfig",
+        "CustomCategories",
+        "playRecords",
+        "favorites",
+        "searchHistory",
+        "skipConfigs",
+    ]
+    .iter()
+    .any(|k| root.get(*k).is_some() || scope.get(*k).is_some() || admin.get(*k).is_some());
+
+    if !recognized {
+        return Err(AppError::msg(
+            "未识别的备份文件格式（既非 PrismPlay 备份，也未包含 MoonTVPlus 导出字段）",
+        ));
+    }
+
+    if strategy == "overwrite" {
+        db.factory_reset(true)?;
+    }
 
     // 1. SourceConfig (array) or api_site (map)
     let existing_sources: HashSet<String> = db
@@ -810,5 +860,37 @@ mod tests {
         let s = db.load_settings().unwrap();
         assert_eq!(s.site.site_name, "PlusWeb");
         assert_eq!(s.appearance.built_in_theme, "cyan_ocean");
+    }
+
+    #[test]
+    fn rolls_back_overwrite_factory_reset_when_backup_payload_is_corrupted() {
+        let db = Database::open_in_memory().unwrap();
+        let mut s = db.load_settings().unwrap();
+        s.site.site_name = "PreExistingVault".into();
+        db.save_settings(&s).unwrap();
+        db.add_search_history("庆余年").unwrap();
+
+        // Malformed desktop backup (`videoSources` is a string instead of an array) under `overwrite`
+        let corrupted = r#"{
+          "format": "prismplay-desktop-backup",
+          "videoSources": "corrupted_not_an_array"
+        }"#;
+        let err = import_backup(&db, corrupted, "overwrite");
+        assert!(err.is_err());
+
+        // Savepoint rollback must preserve 100% of pre-existing user data despite `factory_reset(true)` running first!
+        let after = db.load_settings().unwrap();
+        assert_eq!(after.site.site_name, "PreExistingVault");
+        assert_eq!(db.list_search_history().unwrap(), vec!["庆余年".to_string()]);
+    }
+
+    #[test]
+    fn rejects_unrecognized_json_without_mutating_database() {
+        let db = Database::open_in_memory().unwrap();
+        db.add_search_history("三体").unwrap();
+
+        let unrelated = r#"{ "name": "package.json", "version": "1.0.0" }"#;
+        assert!(import_backup(&db, unrelated, "overwrite").is_err());
+        assert_eq!(db.list_search_history().unwrap(), vec!["三体".to_string()]);
     }
 }

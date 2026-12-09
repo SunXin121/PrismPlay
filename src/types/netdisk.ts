@@ -1,55 +1,5 @@
-import type { MediaHttpHeaders } from './media';
+import type { MediaHttpHeaders, NetdiskQualityItem } from './media';
 import type { Extensible } from './settings';
-
-export interface UcNetdiskSettings {
-  enabled: boolean;
-  cookie: string;
-  token: string;
-  savePath: string;
-  autoCleanup: boolean;
-  maxTempFiles: number;
-  maxTempSizeGb: number;
-}
-
-export interface BaiduNetdiskSettings {
-  enabled: boolean;
-  cookie: string;
-}
-
-export interface AccountPasswordNetdiskSettings {
-  enabled: boolean;
-  account: string;
-  password: string;
-}
-
-export interface CmccNetdiskSettings {
-  enabled: boolean;
-  authorization: string;
-}
-
-export interface Pan115NetdiskSettings {
-  enabled: boolean;
-  cookie: string;
-}
-
-export interface NetdiskSettings {
-  uc: UcNetdiskSettings;
-  baidu: BaiduNetdiskSettings;
-  tianyi: AccountPasswordNetdiskSettings;
-  pan123: AccountPasswordNetdiskSettings;
-  cmcc: CmccNetdiskSettings;
-  pan115: Pan115NetdiskSettings;
-}
-
-/** Canonical netdisk stream quality item across Quark and multi-netdisk providers. */
-export interface NetdiskQualityItem {
-  name: string;
-  url: string;
-  priority: number;
-}
-
-/** Alias retained for Quark playback API signatures. */
-export type QuarkPlayUrlItem = NetdiskQualityItem;
 
 export interface QuarkSubtitleFile {
   fid: string;

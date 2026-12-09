@@ -1,38 +1,10 @@
 import type { MediaHttpHeaders } from './media';
-import type { ConfigSubscriptionSettings, Extensible } from './settings';
-
-export interface TvBoxBridgeDepotEntry {
-  name: string;
-  url: string;
-}
-
-export interface TvBoxBridgeDepotInfo {
-  configUrl: string;
-  entries: TvBoxBridgeDepotEntry[];
-}
-
-export interface TvBoxBridgeSiteConfig {
-  key: string;
-  name: string;
-  enabled: boolean;
-  weight: number;
-  api?: string | null;
-  unsupported: boolean;
-  searchable?: number | null;
-  engine?: string | null;
-  siteType?: number | null;
-}
-
-export interface TvBoxBridgeConfig {
-  enabled: boolean;
-  baseUrl: string;
-  token: string;
-  configUrl: string;
-  selectedDepotUrl: string;
-  depot?: TvBoxBridgeDepotInfo | null;
-  sites: TvBoxBridgeSiteConfig[];
-  blockedLocalSites: string[];
-}
+import type {
+  ConfigSubscriptionSettings,
+  Extensible,
+  TvBoxBridgeConfig,
+  TvBoxBridgeDepotEntry,
+} from './settings';
 
 export interface VideoSourceConfig {
   key: string;

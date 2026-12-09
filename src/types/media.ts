@@ -1,5 +1,14 @@
-import type { NetdiskQualityItem } from './netdisk';
 import type { Extensible } from './settings';
+
+/** Canonical netdisk stream quality item across Quark and multi-netdisk providers. */
+export interface NetdiskQualityItem {
+  name: string;
+  url: string;
+  priority: number;
+}
+
+/** Alias retained for Quark playback API signatures. */
+export type QuarkPlayUrlItem = NetdiskQualityItem;
 
 export type MediaSourceKind =
   | 'cms'

@@ -1,8 +1,78 @@
-import type { NetdiskSettings } from './netdisk';
-import type { TvBoxBridgeConfig } from './sources';
-
 /** Extensible string literal union helper that preserves IDE autocomplete and narrowing. */
 export type Extensible<T extends string> = T | (string & {});
+
+export interface UcNetdiskSettings {
+  enabled: boolean;
+  cookie: string;
+  token: string;
+  savePath: string;
+  autoCleanup: boolean;
+  maxTempFiles: number;
+  maxTempSizeGb: number;
+}
+
+export interface BaiduNetdiskSettings {
+  enabled: boolean;
+  cookie: string;
+}
+
+export interface AccountPasswordNetdiskSettings {
+  enabled: boolean;
+  account: string;
+  password: string;
+}
+
+export interface CmccNetdiskSettings {
+  enabled: boolean;
+  authorization: string;
+}
+
+export interface Pan115NetdiskSettings {
+  enabled: boolean;
+  cookie: string;
+}
+
+export interface NetdiskSettings {
+  uc: UcNetdiskSettings;
+  baidu: BaiduNetdiskSettings;
+  tianyi: AccountPasswordNetdiskSettings;
+  pan123: AccountPasswordNetdiskSettings;
+  cmcc: CmccNetdiskSettings;
+  pan115: Pan115NetdiskSettings;
+}
+
+export interface TvBoxBridgeDepotEntry {
+  name: string;
+  url: string;
+}
+
+export interface TvBoxBridgeDepotInfo {
+  configUrl: string;
+  entries: TvBoxBridgeDepotEntry[];
+}
+
+export interface TvBoxBridgeSiteConfig {
+  key: string;
+  name: string;
+  enabled: boolean;
+  weight: number;
+  api?: string | null;
+  unsupported: boolean;
+  searchable?: number | null;
+  engine?: string | null;
+  siteType?: number | null;
+}
+
+export interface TvBoxBridgeConfig {
+  enabled: boolean;
+  baseUrl: string;
+  token: string;
+  configUrl: string;
+  selectedDepotUrl: string;
+  depot?: TvBoxBridgeDepotInfo | null;
+  sites: TvBoxBridgeSiteConfig[];
+  blockedLocalSites: string[];
+}
 
 export type BuiltInThemeId =
   | 'default'

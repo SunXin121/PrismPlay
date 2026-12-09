@@ -67,12 +67,14 @@ Baseline: `5ca135c` (`main`, v1.1.0) — Frontend `pnpm build` OK, Rust `93/93` 
 - [x] Implement `React.lazy` + `<Suspense>` code-splitting for 14 routes (`App.tsx`) and 10 settings tabs (`SettingsPage.tsx`) (reducing initial `index.js` from `886.99 kB` to `393.68 kB`, `-55.6%`), rewrite `src/lib/opencc.ts` on `opencc-js/core` + slim dictionaries (reducing lazy OpenCC chunks from `1,203.22 kB` to `114.77 kB`, `-90.5%`, zero `> 500 kB` chunk warnings), and fix `scripts/prepare-mpv.mjs` manifest/`LD_LIBRARY_PATH` edge cases
 
 ### Batch 7: Enforceable Architecture Gates, Contract Tests & CI (`Enforce`)
-- [ ] Add `vitest` frontend unit & contract test suite (`router`, `session`, `localSettings` <-> `AppSettings` bridge, `settingsDefaults` <-> Rust `models` JSON parity, `episodeResolver`, `danmakuMatch`, `useBatchSelection`)
-- [ ] Expand Rust unit & regression tests (`tvbox` singleflight cancellation, QuickJS `__host_fetch` SSRF block, non-destructive `load_settings`, transactional `migration::import_backup`, `custom_categories` deletion persistence, 14-format subtitle & 4-digit episode parsing)
-- [ ] Build `scripts/check-architecture.mjs` (`pnpm check:arch`) enforcing:
+- [x] Add zero-external-dependency frontend unit & contract test runner (`scripts/run-tests.mjs` + `tsconfig.test.json` + `tests/*.test.ts`, `16/16` passing in ~65ms) covering `router`, `session`, `localSettings` <-> `AppSettings` 47-key roundtrip, 19-struct `DEFAULT_SETTINGS` <-> Rust `models.rs` JSON field parity, `episodeUtils`, `opencc`, `danmakuMatch`, and `playRecordService`
+- [x] Expand Rust unit & regression tests (`107/107` passing: `tvbox` singleflight cancellation, QuickJS `__host_fetch` SSRF block, non-destructive `load_settings`, transactional `migration::import_backup` savepoint rollback on malformed `overwrite` payload & unrecognized JSON rejection, `custom_categories` deletion persistence, 13-format subtitle & 4-digit episode parsing)
+- [x] Build `scripts/check-architecture.mjs` (`pnpm check:arch`) enforcing:
   - 1:1 IPC parity (`lib.rs` `generate_handler!` <-> `src/lib/api.ts`) and 0 dead `api.*` wrappers
   - No `@tauri-apps/*` imports outside `src/lib/{api,tauri}.ts`
   - No `localStorage` access outside `src/lib/{storageKeys,localSettings}.ts`
-  - Zero `any` / `@ts-ignore` / `@ts-expect-error` escapes
-  - `cargo clippy --lib --tests --no-deps -- -D warnings` clean gate
-- [ ] Add `.github/workflows/ci.yml` executing `pnpm check:arch`, `pnpm test`, `pnpm build`, `cargo clippy -- -D warnings`, and `cargo test --lib` on push/PR
+  - Zero `any` / `@ts-ignore` / `@ts-expect-error` / `@ts-nocheck` escapes
+  - UI cutout (`mpv-cutout-active`), Z-index (`Z_LAYERS`), and OpenCC bundle invariants
+  - Unidirectional layering & acyclic dependency graph across `src/{types,lib,store,hooks}` (breaking 4 `src/types/` cycles)
+  - Rust TLS certificate verification & `tracing` observability hygiene (0 `danger_accept_invalid_certs(true)`, 0 `println!`/`eprintln!`/`dbg!`)
+- [x] Add `.github/workflows/ci.yml` executing `pnpm check:arch`, `pnpm test`, `pnpm build`, `cargo clippy --lib --tests --no-deps -- -D warnings`, and `cargo test --lib` on push/PR
