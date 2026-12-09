@@ -2,7 +2,7 @@ use crate::ad_filter::{apply_ad_filter_sync, AdFilterService};
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
 use crate::filename::sanitize_filename;
-use crate::http_client::{parse_json_headers_map, DEFAULT_BROWSER_UA};
+use crate::http_client::{parse_json_headers_map, ssrf_redirect_policy, DEFAULT_BROWSER_UA};
 use crate::m3u8::{
     extract_m3u_attr, looks_like_m3u8_url, parse_m3u8_iv_hex, pick_best_master_m3u8_variant,
 };
@@ -41,7 +41,8 @@ pub struct DownloadManager {
     ad_filter: Arc<AdFilterService>,
     default_root: PathBuf,
     app_handle: Option<AppHandle>,
-    client: Client,
+    public_client: Client,
+    private_client: Client,
     running: Mutex<HashMap<String, RunningControl>>,
     slot_semaphore: Mutex<(usize, Arc<Semaphore>)>,
 }
@@ -57,10 +58,15 @@ impl DownloadManager {
         // Any task left mid-flight from a previous crashed run resets cleanly to paused for resume
         let _ = db.pause_all_active_downloads();
 
-        let client = Client::builder()
+        let public_client = Client::builder()
             .connect_timeout(Duration::from_secs(12))
             .read_timeout(Duration::from_secs(45))
-            .redirect(reqwest::redirect::Policy::limited(8))
+            .redirect(ssrf_redirect_policy(false, 8))
+            .build()?;
+        let private_client = Client::builder()
+            .connect_timeout(Duration::from_secs(12))
+            .read_timeout(Duration::from_secs(45))
+            .redirect(ssrf_redirect_policy(true, 8))
             .build()?;
 
         let max_conc = db
@@ -73,10 +79,19 @@ impl DownloadManager {
             ad_filter,
             default_root,
             app_handle,
-            client,
+            public_client,
+            private_client,
             running: Mutex::new(HashMap::new()),
             slot_semaphore: Mutex::new((max_conc, Arc::new(Semaphore::new(max_conc)))),
         })
+    }
+
+    fn client_for(&self, allow_private: bool) -> &Client {
+        if allow_private {
+            &self.private_client
+        } else {
+            &self.public_client
+        }
     }
 
     pub fn resolve_root_dir(&self) -> PathBuf {
@@ -394,7 +409,7 @@ impl DownloadManager {
             self.run_m3u8_download(rec, headers, threads, allow_private, token)
                 .await
         } else {
-            self.run_direct_download(rec, headers, token).await
+            self.run_direct_download(rec, headers, allow_private, token).await
         }
     }
 
@@ -447,7 +462,7 @@ impl DownloadManager {
                         return Ok(());
                     }
                     let resp = self
-                        .client
+                        .client_for(allow_private)
                         .get(&k.uri)
                         .headers(headers.clone())
                         .send()
@@ -478,7 +493,7 @@ impl DownloadManager {
         if let Some(ref init_uri) = parsed.init_uri {
             if !init_file.exists() {
                 let bytes = self
-                    .download_bytes_with_retry(init_uri, &headers, token)
+                    .download_bytes_with_retry(init_uri, &headers, allow_private, token)
                     .await?;
                 tokio::fs::write(&init_file, &bytes).await?;
             }
@@ -546,7 +561,7 @@ impl DownloadManager {
                         return;
                     }
                     let fetched = self
-                        .download_bytes_with_retry(&seg.url, &headers, &inner_cancel)
+                        .download_bytes_with_retry(&seg.url, &headers, allow_private, &inner_cancel)
                         .await;
                     let mut raw = match fetched {
                         Ok(b) => b,
@@ -743,6 +758,7 @@ impl DownloadManager {
         &self,
         mut rec: DownloadTaskRecord,
         headers: HeaderMap,
+        allow_private: bool,
         token: &CancellationToken,
     ) -> AppResult<()> {
         let final_path = PathBuf::from(&rec.output_path);
@@ -752,7 +768,7 @@ impl DownloadManager {
         let part_path = PathBuf::from(format!("{}.part", rec.output_path));
         let mut existing_len = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
 
-        let mut req = self.client.get(&rec.url).headers(headers);
+        let mut req = self.client_for(allow_private).get(&rec.url).headers(headers);
         if existing_len > 0 {
             req = req.header(RANGE, format!("bytes={existing_len}-"));
         }
@@ -870,7 +886,7 @@ impl DownloadManager {
             }
             parse_proxy_url(&cur_url, allow_private)?;
             let resp = self
-                .client
+                .client_for(allow_private)
                 .get(&cur_url)
                 .headers(headers.clone())
                 .send()
@@ -898,6 +914,7 @@ impl DownloadManager {
         &self,
         url: &str,
         headers: &HeaderMap,
+        allow_private: bool,
         token: &CancellationToken,
     ) -> AppResult<Vec<u8>> {
         let mut last_err = String::new();
@@ -905,7 +922,11 @@ impl DownloadManager {
             if token.is_cancelled() {
                 return Err(AppError::msg("cancelled"));
             }
-            let fut = self.client.get(url).headers(headers.clone()).send();
+            let fut = self
+                .client_for(allow_private)
+                .get(url)
+                .headers(headers.clone())
+                .send();
             let resp_res = tokio::select! {
                 _ = token.cancelled() => return Err(AppError::msg("cancelled")),
                 r = fut => r,

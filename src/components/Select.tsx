@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown } from 'lucide-react';
+import { useStackedEscape } from '@/components/Modal';
 import { Z_LAYERS } from '@/lib/zIndex';
 
 export interface SelectOption<T extends string = string> {
@@ -187,12 +188,7 @@ export function Select<T extends string = string>({
     const handleResize = () => updatePosition();
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        setOpen(false);
-        triggerRef.current?.focus();
-      } else if (e.key === 'ArrowDown') {
+      if (e.key === 'ArrowDown') {
         e.preventDefault();
         setHighlightedIndex((prev) => {
           const next = findNextEnabled(prev < 0 ? 0 : prev + 1, 1);
@@ -241,6 +237,11 @@ export function Select<T extends string = string>({
       window.removeEventListener('keydown', handleKeyDown, true);
     };
   }, [open, updatePosition, findNextEnabled, options, highlightedIndex, onChange]);
+
+  useStackedEscape(open, () => {
+    setOpen(false);
+    triggerRef.current?.focus();
+  });
 
   const handleTriggerKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
     if (disabled) return;

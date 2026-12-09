@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown, RotateCcw } from 'lucide-react';
+import { useStackedEscape } from '@/components/Modal';
 import { Z_LAYERS } from '@/lib/zIndex';
 
 export type MultiLevelContentType = 'movie' | 'tv' | 'show' | 'anime-tv' | 'anime-movie';
@@ -286,12 +287,11 @@ export const MultiLevelSelector: React.FC<MultiLevelSelectorProps> = ({
     return list;
   }, [contentType]);
 
+  useStackedEscape(Boolean(openKey), () => setOpenKey(null));
+
   useEffect(() => {
     if (!openKey) return;
     const close = () => setOpenKey(null);
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') close();
-    };
     const onDown = (e: MouseEvent) => {
       const target = e.target as Node;
       if (panelRef.current?.contains(target)) return;
@@ -299,12 +299,10 @@ export const MultiLevelSelector: React.FC<MultiLevelSelectorProps> = ({
       if (btn?.contains(target)) return;
       close();
     };
-    window.addEventListener('keydown', onKey);
     window.addEventListener('mousedown', onDown);
     window.addEventListener('scroll', close, true);
     window.addEventListener('resize', close);
     return () => {
-      window.removeEventListener('keydown', onKey);
       window.removeEventListener('mousedown', onDown);
       window.removeEventListener('scroll', close, true);
       window.removeEventListener('resize', close);

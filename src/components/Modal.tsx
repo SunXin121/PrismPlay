@@ -15,8 +15,14 @@ function handleGlobalModalKeyDown(e: KeyboardEvent): void {
   if (top) {
     e.preventDefault();
     e.stopPropagation();
+    e.stopImmediatePropagation();
     top.onEscape();
   }
+}
+
+/** Returns true whenever any modal, drawer, lightbox, dropdown, or context menu is open. */
+export function hasActiveEscapeOverlay(): boolean {
+  return activeEscapeStack.length > 0;
 }
 
 function syncGlobalEscapeListener(): void {

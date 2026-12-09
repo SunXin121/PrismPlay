@@ -1,10 +1,9 @@
 use crate::db::{Database, CURRENT_SCHEMA_VERSION};
 use crate::error::{AppError, AppResult};
 use crate::models::{
-    AppSettings, CustomCategoryItem, DanmakuFilterRule, EpisodeFilterConfig,
-    EpisodeTitleCorrection, FavoriteItem, IptvSourceRecord, MetadataCorrection,
-    MigrationImportResult, PlayRecord, SkipConfig, SourceScriptRecord, VideoSourceConfig,
-    WebLiveSourceRecord,
+    CustomCategoryItem, DanmakuFilterRule, EpisodeFilterConfig, EpisodeTitleCorrection,
+    FavoriteItem, IptvSourceRecord, MetadataCorrection, MigrationImportResult, PlayRecord,
+    SkipConfig, SourceScriptRecord, VideoSourceConfig, WebLiveSourceRecord,
 };
 use chrono::Utc;
 use serde_json::{json, Value};
@@ -131,13 +130,15 @@ fn import_desktop_backup(
                     "备份文件 `settings` 字段格式错误（应为对象），已回滚覆盖操作",
                 ));
             }
-            if let Ok(parsed) = serde_json::from_value::<AppSettings>(sv.clone()) {
-                if strategy != "skip" {
-                    db.save_settings(&parsed)?;
-                    res.settings_imported = true;
+            if strategy != "skip" {
+                let (recovered, had_warnings) =
+                    crate::db::deserialize_settings_value_non_destructive(sv);
+                db.save_settings(&recovered)?;
+                res.settings_imported = true;
+                if had_warnings {
+                    res.warnings
+                        .push("settings 部分旧字段已按默认值自动修复".into());
                 }
-            } else {
-                res.warnings.push("settings 字段结构不完整，已跳过".into());
             }
         }
     }
@@ -237,6 +238,9 @@ fn import_desktop_backup(
     if let Some(arr) = obj.get("episodeFilters").and_then(|v| v.as_array()) {
         for item in arr {
             if let Ok(fc) = serde_json::from_value::<EpisodeFilterConfig>(item.clone()) {
+                if strategy == "skip" && db.get_episode_filter_config(&fc.key)?.is_some() {
+                    continue;
+                }
                 if db.save_episode_filter_config(&fc).is_ok() {
                     res.episode_filters_imported += 1;
                 }
@@ -247,6 +251,9 @@ fn import_desktop_backup(
     if let Some(arr) = obj.get("episodeTitleCorrections").and_then(|v| v.as_array()) {
         for item in arr {
             if let Ok(ec) = serde_json::from_value::<EpisodeTitleCorrection>(item.clone()) {
+                if strategy == "skip" && db.get_episode_title_correction(&ec.key)?.is_some() {
+                    continue;
+                }
                 if db.save_episode_title_correction(&ec).is_ok() {
                     res.corrections_imported += 1;
                 }
@@ -257,6 +264,9 @@ fn import_desktop_backup(
     if let Some(arr) = obj.get("metadataCorrections").and_then(|v| v.as_array()) {
         for item in arr {
             if let Ok(mc) = serde_json::from_value::<MetadataCorrection>(item.clone()) {
+                if strategy == "skip" && db.get_metadata_correction(&mc.key)?.is_some() {
+                    continue;
+                }
                 if db.save_metadata_correction(&mc).is_ok() {
                     res.corrections_imported += 1;
                 }

@@ -149,17 +149,20 @@ pub async fn sources_save_cms(
     state: State<'_, AppState>,
     source: VideoSourceConfig,
 ) -> AppResult<VideoSourceConfig> {
-    let saved = state.db.upsert_video_source(&source)?;
-    let mut settings = state.db.load_settings()?;
-    if !settings
-        .sources
-        .video_source_order
-        .iter()
-        .any(|k| k == &saved.key)
-    {
-        settings.sources.video_source_order.push(saved.key.clone());
-        let _ = state.db.save_settings(&settings);
-    }
+    let saved = state.db.in_savepoint("sources_save_cms", || {
+        let saved = state.db.upsert_video_source(&source)?;
+        let mut settings = state.db.load_settings()?;
+        if !settings
+            .sources
+            .video_source_order
+            .iter()
+            .any(|k| k == &saved.key)
+        {
+            settings.sources.video_source_order.push(saved.key.clone());
+            state.db.save_settings(&settings)?;
+        }
+        Ok(saved)
+    })?;
     emit_sources_changed(&app);
     Ok(saved)
 }
@@ -171,12 +174,17 @@ pub async fn sources_delete_cms(
     key: String,
 ) -> AppResult<bool> {
     let clean = key.trim();
-    let removed = state.db.delete_video_source(clean)?;
+    let removed = state.db.in_savepoint("sources_delete_cms", || {
+        let removed = state.db.delete_video_source(clean)?;
+        if removed {
+            let mut settings = state.db.load_settings()?;
+            settings.sources.video_source_order.retain(|k| k != clean);
+            settings.sources.pinned_sources.retain(|k| k != clean);
+            state.db.save_settings(&settings)?;
+        }
+        Ok(removed)
+    })?;
     if removed {
-        let mut settings = state.db.load_settings()?;
-        settings.sources.video_source_order.retain(|k| k != clean);
-        settings.sources.pinned_sources.retain(|k| k != clean);
-        state.db.save_settings(&settings)?;
         emit_sources_changed(&app);
     }
     Ok(removed)
@@ -278,20 +286,22 @@ pub async fn sources_reorder(
             dedup.push(t.to_string());
         }
     }
-    state.db.apply_video_sources_order(&dedup)?;
+    state.db.in_savepoint("sources_reorder", || {
+        state.db.apply_video_sources_order(&dedup)?;
 
-    let mut settings = state.db.load_settings()?;
-    let pos_map: HashMap<&str, usize> = dedup
-        .iter()
-        .enumerate()
-        .map(|(i, k)| (k.as_str(), i))
-        .collect();
-    settings.sources.tvbox_bridge.sites.sort_by_key(|s| {
-        let full = build_tvbox_source_value(&s.key);
-        pos_map.get(full.as_str()).copied().unwrap_or(usize::MAX)
-    });
-    settings.sources.video_source_order = dedup;
-    state.db.save_settings(&settings)?;
+        let mut settings = state.db.load_settings()?;
+        let pos_map: HashMap<&str, usize> = dedup
+            .iter()
+            .enumerate()
+            .map(|(i, k)| (k.as_str(), i))
+            .collect();
+        settings.sources.tvbox_bridge.sites.sort_by_key(|s| {
+            let full = build_tvbox_source_value(&s.key);
+            pos_map.get(full.as_str()).copied().unwrap_or(usize::MAX)
+        });
+        settings.sources.video_source_order = dedup;
+        state.db.save_settings(&settings)
+    })?;
     emit_sources_changed(&app);
     Ok(())
 }
@@ -340,17 +350,20 @@ pub async fn sources_set_disabled_batch(
         }
     }
 
-    let mut affected = state.db.set_video_sources_disabled(&cms_keys, disabled)?;
-    if !tvbox_keys.is_empty() {
-        let mut settings = state.db.load_settings()?;
-        for s in &mut settings.sources.tvbox_bridge.sites {
-            if tvbox_keys.contains(&s.key) {
-                s.enabled = !disabled;
-                affected += 1;
+    let affected = state.db.in_savepoint("sources_set_disabled_batch", || {
+        let mut affected = state.db.set_video_sources_disabled(&cms_keys, disabled)?;
+        if !tvbox_keys.is_empty() {
+            let mut settings = state.db.load_settings()?;
+            for s in &mut settings.sources.tvbox_bridge.sites {
+                if tvbox_keys.contains(&s.key) {
+                    s.enabled = !disabled;
+                    affected += 1;
+                }
             }
+            state.db.save_settings(&settings)?;
         }
-        state.db.save_settings(&settings)?;
-    }
+        Ok(affected)
+    })?;
     if affected > 0 {
         emit_sources_changed(&app);
     }

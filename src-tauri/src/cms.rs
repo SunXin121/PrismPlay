@@ -1,7 +1,7 @@
 use crate::db::{Database, KV_CONFIG_FILE};
 use crate::error::{AppError, AppResult};
 use crate::filename::parse_video_filename;
-use crate::http_client::DEFAULT_BROWSER_UA;
+use crate::http_client::{ssrf_redirect_policy, DEFAULT_BROWSER_UA};
 pub use crate::media_util::quote_unsafe_json_integers;
 use crate::models::{
     CmsCategoryNode, CmsEpisode, CmsPagedResult, CmsPlayGroup, CmsVideoItem, ConfigMergeSummary,
@@ -1303,11 +1303,13 @@ impl CmsService {
 
         let proxy_clean = proxy_url.map(str::trim).filter(|s| !s.is_empty());
         let client = if let Some(p) = proxy_clean {
+            crate::ssrf::parse_proxy_url(p, true)?;
             let proxy = Proxy::all(p)
                 .map_err(|e| AppError::msg(format!("拉取代理地址无效 ({p}): {e}")))?;
             Client::builder()
                 .user_agent(CMS_USER_AGENT)
                 .proxy(proxy)
+                .redirect(ssrf_redirect_policy(false, 6))
                 .connect_timeout(Duration::from_secs(15))
                 .read_timeout(Duration::from_secs(30))
                 .build()?
@@ -1382,6 +1384,19 @@ pub fn apply_config_file(
     let (pretty_json, decoded_from) = decode_config_payload(raw_content)?;
     let root: Value = serde_json::from_str(&pretty_json)?;
 
+    db.in_savepoint("apply_config_file", || {
+        apply_config_file_inner(db, pretty_json, decoded_from, &root, sub_update, prune_removed_config)
+    })
+}
+
+fn apply_config_file_inner(
+    db: &Database,
+    pretty_json: String,
+    decoded_from: &'static str,
+    root: &Value,
+    sub_update: Option<ConfigSubscriptionSettings>,
+    prune_removed_config: bool,
+) -> AppResult<ConfigMergeSummary> {
     let existing_sources = db.list_video_sources()?;
     let existing_map: HashMap<String, VideoSourceConfig> = existing_sources
         .iter()

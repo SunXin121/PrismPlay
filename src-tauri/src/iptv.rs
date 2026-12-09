@@ -1,6 +1,7 @@
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
-use crate::http_client::{DEFAULT_BROWSER_UA, DEFAULT_LIVE_UA};
+use crate::http_client::{ssrf_redirect_policy, DEFAULT_BROWSER_UA, DEFAULT_LIVE_UA};
+use crate::ssrf::is_local_or_private_http_url;
 use crate::m3u8::extract_m3u_attr;
 use crate::media_util::beijing_offset;
 use crate::models::{
@@ -39,28 +40,58 @@ pub struct ParsedPlaylist {
 type EpgMap = HashMap<String, Vec<EpgProgramItem>>;
 
 pub struct IptvService {
-    client: Client,
-    probe_client: Client,
+    public_client: Client,
+    private_client: Client,
+    public_probe_client: Client,
+    private_probe_client: Client,
     epg_mem: RwLock<HashMap<String, (i64, EpgMap)>>,
 }
 
 impl IptvService {
     pub fn new() -> AppResult<Self> {
-        let client = Client::builder()
+        let public_client = Client::builder()
             .timeout(Duration::from_secs(25))
             .connect_timeout(Duration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::limited(6))
+            .redirect(ssrf_redirect_policy(false, 6))
             .build()?;
-        let probe_client = Client::builder()
+        let private_client = Client::builder()
+            .timeout(Duration::from_secs(25))
+            .connect_timeout(Duration::from_secs(10))
+            .redirect(ssrf_redirect_policy(true, 6))
+            .build()?;
+        let public_probe_client = Client::builder()
             .timeout(Duration::from_secs(8))
             .connect_timeout(Duration::from_secs(4))
-            .redirect(reqwest::redirect::Policy::limited(5))
+            .redirect(ssrf_redirect_policy(false, 5))
+            .build()?;
+        let private_probe_client = Client::builder()
+            .timeout(Duration::from_secs(8))
+            .connect_timeout(Duration::from_secs(4))
+            .redirect(ssrf_redirect_policy(true, 5))
             .build()?;
         Ok(Self {
-            client,
-            probe_client,
+            public_client,
+            private_client,
+            public_probe_client,
+            private_probe_client,
             epg_mem: RwLock::new(HashMap::new()),
         })
+    }
+
+    fn client_for(&self, url: &str) -> &Client {
+        if is_local_or_private_http_url(url) {
+            &self.private_client
+        } else {
+            &self.public_client
+        }
+    }
+
+    fn probe_client_for(&self, url: &str) -> &Client {
+        if is_local_or_private_http_url(url) {
+            &self.private_probe_client
+        } else {
+            &self.public_probe_client
+        }
     }
 
     /// Import any live stubs synced from MoonTV config.json or TVBox bridge (`KV_LIVE_CONFIG`).
@@ -131,8 +162,9 @@ impl IptvService {
             ua.trim()
         };
 
+        let client = self.client_for(url);
         let send_once = |use_ua: &str, browser_headers: bool| {
-            let mut req = self.client.get(url).header(USER_AGENT, use_ua);
+            let mut req = client.get(url).header(USER_AGENT, use_ua);
             if browser_headers {
                 req = req
                     .header(
@@ -387,7 +419,7 @@ impl IptvService {
             std::fs::read(url).map_err(|e| AppError::msg(format!("读取本地 EPG 失败: {e}")))?
         } else {
             let resp = self
-                .client
+                .client_for(url)
                 .get(url)
                 .header(USER_AGENT, effective_ua)
                 .send()
@@ -514,7 +546,7 @@ impl IptvService {
 
         stream::iter(urls.into_iter().take(24))
             .map(|url| {
-                let client = self.probe_client.clone();
+                let client = self.probe_client_for(&url).clone();
                 let ua = effective_ua.clone();
                 async move {
                     let started = Instant::now();

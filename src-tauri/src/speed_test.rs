@@ -1,5 +1,6 @@
 use crate::error::AppResult;
-use crate::http_client::{build_sanitized_headers, DEFAULT_BROWSER_UA};
+use crate::http_client::{build_sanitized_headers, ssrf_redirect_policy, DEFAULT_BROWSER_UA};
+use crate::ssrf::is_local_or_private_http_url;
 use crate::media_util::resolve_relative_url;
 use crate::models::{MediaHttpHeaders, SourceProbeCandidate, SourceProbeResult};
 use futures_util::stream::{self, StreamExt};
@@ -23,20 +24,34 @@ struct CachedProbe {
 }
 
 pub struct SpeedTestService {
-    http: Client,
+    public_http: Client,
+    private_http: Client,
     cache: Arc<Mutex<HashMap<String, CachedProbe>>>,
 }
 
 impl SpeedTestService {
     pub fn new() -> AppResult<Self> {
-        let http = Client::builder()
+        let public_http = Client::builder()
             .connect_timeout(Duration::from_secs(6))
-            .redirect(reqwest::redirect::Policy::limited(6))
+            .redirect(ssrf_redirect_policy(false, 6))
+            .build()?;
+        let private_http = Client::builder()
+            .connect_timeout(Duration::from_secs(6))
+            .redirect(ssrf_redirect_policy(true, 6))
             .build()?;
         Ok(Self {
-            http,
+            public_http,
+            private_http,
             cache: Arc::new(Mutex::new(HashMap::new())),
         })
+    }
+
+    fn client_for(&self, url: &str) -> &Client {
+        if is_local_or_private_http_url(url) {
+            &self.private_http
+        } else {
+            &self.public_http
+        }
     }
 
     pub fn clear_cache(&self) {
@@ -180,7 +195,7 @@ impl SpeedTestService {
         // Probe direct media via partial Range GET
         let t0 = Instant::now();
         let req = self
-            .http
+            .client_for(url)
             .get(url)
             .headers(headers.clone())
             .header(RANGE, format!("bytes=0-{}", sample_limit.saturating_sub(1)));
@@ -273,7 +288,7 @@ impl SpeedTestService {
                 return make_terminal_result(key, url, "unsupported", "M3U8 嵌套层级过深");
             }
             let t0 = Instant::now();
-            let resp = match self.http.get(url).headers(headers.clone()).send().await {
+            let resp = match self.client_for(url).get(url).headers(headers.clone()).send().await {
                 Ok(r) => r,
                 Err(e) => {
                     let status = if e.is_timeout() { "timeout" } else { "unreachable" };
@@ -349,7 +364,7 @@ impl SpeedTestService {
         if let Some(seg) = seg_url {
             let dl_start = Instant::now();
             match self
-                .http
+                .client_for(base_url)
                 .get(&seg)
                 .headers(headers.clone())
                 .header(RANGE, format!("bytes=0-{}", sample_limit.saturating_sub(1)))

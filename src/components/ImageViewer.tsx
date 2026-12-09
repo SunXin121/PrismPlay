@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Z_LAYERS } from '@/lib/zIndex';
 import { ChevronLeft, ChevronRight, Copy, RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { useStackedEscape } from '@/components/Modal';
+import { Z_LAYERS } from '@/lib/zIndex';
 import { useApp } from '@/store/appStore';
 
 export interface ViewerImage {
@@ -32,6 +33,8 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
   const safeIdx = isOpen ? index : 0;
   const current = isOpen ? images[safeIdx] : null;
 
+  useStackedEscape(isOpen, onClose);
+
   useEffect(() => {
     setZoom(1);
   }, [index]);
@@ -39,10 +42,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      } else if (e.key === 'ArrowLeft' && images.length > 1) {
+      if (e.key === 'ArrowLeft' && images.length > 1) {
         e.preventDefault();
         onIndexChange((safeIdx - 1 + images.length) % images.length);
       } else if (e.key === 'ArrowRight' && images.length > 1) {

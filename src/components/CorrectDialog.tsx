@@ -124,6 +124,9 @@ export const CorrectDialog: React.FC<CorrectDialogProps> = ({
     setSaving(true);
     try {
       const saved = await api.saveMetadataCorrection({ ...next, key: correctionKey });
+      if (existing?.key && existing.key !== correctionKey) {
+        await api.deleteMetadataCorrection(existing.key).catch(() => {});
+      }
       showToast('已保存纠错结果', 'success');
       onSaved(saved);
       onClose();
@@ -139,6 +142,9 @@ export const CorrectDialog: React.FC<CorrectDialogProps> = ({
     setSaving(true);
     try {
       await api.deleteMetadataCorrection(correctionKey);
+      if (existing?.key && existing.key !== correctionKey) {
+        await api.deleteMetadataCorrection(existing.key).catch(() => {});
+      }
       showToast('已清除纠错，恢复默认刮削结果', 'info');
       onSaved(null);
       onClose();

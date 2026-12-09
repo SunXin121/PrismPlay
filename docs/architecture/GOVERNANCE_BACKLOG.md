@@ -77,4 +77,15 @@ Baseline: `5ca135c` (`main`, v1.1.0) — Frontend `pnpm build` OK, Rust `93/93` 
   - UI cutout (`mpv-cutout-active`), Z-index (`Z_LAYERS`), and OpenCC bundle invariants
   - Unidirectional layering & acyclic dependency graph across `src/{types,lib,store,hooks}` (breaking 4 `src/types/` cycles)
   - Rust TLS certificate verification & `tracing` observability hygiene (0 `danger_accept_invalid_certs(true)`, 0 `println!`/`eprintln!`/`dbg!`)
-- [x] Add `.github/workflows/ci.yml` executing `pnpm check:arch`, `pnpm test`, `pnpm build`, `cargo clippy --lib --tests --no-deps -- -D warnings`, and `cargo test --lib` on push/PR
+- [x] Add `.github/workflows/ci.yml` executing `pnpm check:arch`, `pnpm test`, `pnpm build`, `cargo clippy --lib --bins --tests --no-deps -- -D warnings`, and `cargo test --lib` on push/PR
+
+### Batch 8: Independent Adversarial Review Remediation & Final Convergence
+- [x] Run independent adversarial architecture & bug-audit subagent across all commits (`94753c3..a4b4e15`)
+- [x] Fix `routeFavoriteItem` in `vodMapper.ts` to invoke `openNetdiskAndPlay` directly for netdisk favorites (`HomePage` & `LibraryPage`)
+- [x] Unify LIFO `useStackedEscape` across `<Select>`, `<MultiLevelSelector>`, `<ImageViewer>`, and `<VideoCard>`, and suppress player global shortcuts via `hasActiveEscapeOverlay()` when modals/drawers/menus are open
+- [x] Honor `settings.mpv.autoNextEpisode` on `DuanjuPlayPage` EOF, guard fullscreen wheel volume changes behind `verticalArrowMode !== 'episode'`, and call `e.preventDefault()` when closing player popovers via `Escape`
+- [x] Harden `Database::load_settings` & `migration::import_backup` with trial-validated `deserialize_settings_value_non_destructive` (preserving valid sibling fields & valid array items even under signed/unsigned or element-level JSON corruption) + unit test
+- [x] Round fractional `seekStepSeconds` / `quickForwardSeconds` before Rust `u32` serialization, buffer numeric draft inputs in `SystemSettingsSection.tsx`, honor `strategy == "skip"` on backup `localPrefs` & correction imports, and clean up stale fallback `MetadataCorrection` / `EpisodeTitleCorrection` rows on re-keyed saves
+- [x] Enforce `ssrf_redirect_policy` (`public_client` / `private_client`) across `downloader.rs`, `iptv.rs`, `speed_test.rs`, `web_live.rs`, and `cms.rs` subscription fetches; wrap `apply_video_sources_order`, `source_commands.rs` batch writes, and `cms::apply_config_file` in `Database::in_savepoint`; narrow internal `QuarkShareFile` / `QuarkSessionInfo` visibility to `pub(crate)`
+- [x] Upgrade `scripts/check-architecture.mjs` to enforce full 6-layer (`types < lib < store < hooks < components < pages`) unidirectional DAG & zero cycles across all 116 TS/TSX files, fix `# [cfg(test)] mod` Rust scanning across 100% of `db.rs` and `script_engine.rs`, and ban `Policy::limited` outside `http_client.rs`
+- [x] Fix `useBatchSelection.toggleBatchMode` purity + `CmsSourcesTab` / `TvBoxBridgeTab` `selectAll` arguments, harden `scripts/prepare-mpv.mjs` macOS `customDir` / MacPorts `@rpath/` resolution, and harden `.github/workflows/ci.yml` apt retry options

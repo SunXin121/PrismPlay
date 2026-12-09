@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { Drawer } from '@/components/Drawer';
 import { EmbeddedPlayerOverlay } from '@/components/EmbeddedPlayerOverlay';
+import { hasActiveEscapeOverlay } from '@/components/Modal';
 import { useImmersivePlayer } from '@/hooks/useImmersivePlayer';
 import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
 import { buildSessionPlayRecord } from '@/lib/playRecordService';
@@ -40,6 +41,7 @@ export const DuanjuPlayPage: React.FC<DuanjuPlayPageProps> = ({
   initialSession,
 }) => {
   const {
+    settings,
     favoriteKeys,
     toggleFavorite,
     playRecords,
@@ -220,9 +222,10 @@ export const DuanjuPlayPage: React.FC<DuanjuPlayPageProps> = ({
     }
   }, [episodes.length, initialEpisodeIndex, playEpisode, session]);
 
-  // Auto-advance when current episode reaches EOF
+  // Auto-advance when current episode reaches EOF (honors settings.mpv.autoNextEpisode)
   useEffect(() => {
     if (
+      settings.mpv.autoNextEpisode &&
       session &&
       mpvState.sessionId === session.id &&
       mpvState.eofReached &&
@@ -232,12 +235,20 @@ export const DuanjuPlayPage: React.FC<DuanjuPlayPageProps> = ({
       autoAdvancedEpRef.current = episodeIndex;
       void playEpisode(episodeIndex + 1);
     }
-  }, [episodeIndex, episodes.length, mpvState.eofReached, mpvState.sessionId, playEpisode, session]);
+  }, [
+    episodeIndex,
+    episodes.length,
+    mpvState.eofReached,
+    mpvState.sessionId,
+    playEpisode,
+    session,
+    settings.mpv.autoNextEpisode,
+  ]);
 
   // Keyboard PageUp / PageDown (plus ArrowUp / ArrowDown fallback while session loads) & Escape back navigation
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (drawerOpen || e.defaultPrevented) return;
+      if (drawerOpen || e.defaultPrevented || hasActiveEscapeOverlay()) return;
       if (e.key === 'PageDown' || (loadingSession && e.key === 'ArrowDown')) {
         if (episodeIndex + 1 < episodes.length) {
           e.preventDefault();

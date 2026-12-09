@@ -330,14 +330,13 @@ export function applyLocalPrefsToSettings(
         next.mpv.disablePlaybackThumbnail = parseBool(str, next.mpv.disablePlaybackThumbnail);
         break;
       case 'seekStepSeconds':
-        next.mpv.seekStepSeconds = parseClampedNumber(str, next.mpv.seekStepSeconds, 1, 120);
+        next.mpv.seekStepSeconds = Math.round(
+          parseClampedNumber(str, next.mpv.seekStepSeconds, 1, 120)
+        );
         break;
       case 'quickForwardSeconds':
-        next.mpv.quickForwardSeconds = parseClampedNumber(
-          str,
-          next.mpv.quickForwardSeconds,
-          5,
-          600
+        next.mpv.quickForwardSeconds = Math.round(
+          parseClampedNumber(str, next.mpv.quickForwardSeconds, 5, 600)
         );
         break;
       case 'maxConcurrentDownloads':

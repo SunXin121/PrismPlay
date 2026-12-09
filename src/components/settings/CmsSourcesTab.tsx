@@ -157,8 +157,9 @@ export const CmsSourcesTab: React.FC<CmsSourcesTabProps> = ({ draft, setDraft })
     });
   }, [sources, filter, kindFilter]);
 
+  const allSourceKeys = useMemo(() => sources.map((s) => s.key), [sources]);
   const visibleKeys = useMemo(() => filteredSources.map((s) => s.key), [filteredSources]);
-  const batch = useBatchSelection(visibleKeys);
+  const batch = useBatchSelection(visibleKeys, allSourceKeys);
   const {
     batchMode,
     selectedKeys,

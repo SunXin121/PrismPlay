@@ -347,7 +347,7 @@ impl Default for AppSettings {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct QuarkShareFile {
+pub(crate) struct QuarkShareFile {
     pub fid: String,
     pub name: String,
     pub display_title: String,
@@ -383,7 +383,7 @@ pub struct QuarkPlayUrlItem {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct QuarkSessionInfo {
+pub(crate) struct QuarkSessionInfo {
     pub id: String,
     pub title: String,
     pub share_url: String,

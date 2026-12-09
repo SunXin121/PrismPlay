@@ -28,11 +28,11 @@ Strict unidirectional dependency flow (`Upper Layer -> Lower Layer`; zero upward
 │ F4: Pages & Feature Views (src/pages/*)                                 │
 │     Compose domain components & hooks; zero raw @tauri-apps/* or SQL    │
 ├─────────────────────────────────────────────────────────────────────────┤
-│ F3: Domain & UI Components (src/components/{ui,layout,player,media,...})│
+│ F3: Domain & UI Components (src/components/*)                           │
 │     Canonical <Modal>, <Drawer>, <Select>, <BatchActionBar>, Player UI  │
 ├─────────────────────────────────────────────────────────────────────────┤
-│ F2: State Stores & Domain Hooks/Services (src/store/*, src/hooks/*)     │
-│     Scoped React Contexts (Toast, Viewport, Downloads, App) + Services  │
+│ F2: State Stores & Domain Hooks (src/store/*, src/hooks/*)              │
+│     Scoped Contexts (Toast, Telemetry, Viewport, Downloads, App) + Hooks│
 ├─────────────────────────────────────────────────────────────────────────┤
 │ F1: Contracts, Pure Domain Libs & Tauri Adapters (src/types/*, src/lib/*)│
 │     api.ts (sole invoke boundary), tauri.ts (sole event/dialog/window), │
@@ -62,7 +62,7 @@ Strict unidirectional dependency flow (`Upper Layer -> Lower Layer`; zero upward
 
 | Domain Concept | Authoritative Owner (SSoT) | Persistence | Read / Sync Rules |
 |---|---|---|---|
-| Global User Configuration | `AppSettings` (`models/settings.rs`) | SQLite `app_settings` (`id = 1`) | Loaded via non-destructive JSON merge over `AppSettings::default()`. Mirrored in TS via `settingsDefaults.ts` (enforced by parity test). MoonTVPlus 47-key local preferences map bidirectionally onto `AppSettings` instead of maintaining a disconnected shadow store. |
+| Global User Configuration | `AppSettings` (`models.rs`) | SQLite `app_settings` (`id = 1`) | Loaded via trial-validated non-destructive JSON merge (`deserialize_settings_value_non_destructive`) over `AppSettings::default()`. Mirrored in TS via `settingsDefaults.ts` (enforced by 19-struct parity test). MoonTVPlus 47-key local preferences map bidirectionally onto `AppSettings` instead of maintaining a disconnected shadow store. |
 | Custom Discover Categories | `AppSettings.custom_categories` | SQLite `app_settings` | Legacy `global_kv["sources:custom_categories"]` merged & retired so deletions in Settings never resurrect. |
 | CMS Video Sources | `video_sources` table | SQLite `video_sources` | `sort_order` column + `AppSettings.sources.video_source_order` kept transactionally consistent via source service. |
 | JS Source Scripts | `source_scripts` table | SQLite `source_scripts` | Managed via `ScriptEngineService` + `db`. |
@@ -73,7 +73,7 @@ Strict unidirectional dependency flow (`Upper Layer -> Lower Layer`; zero upward
 | NetDisk Temp Transfer Ledger | `saved_quark_files` & `netdisk_saved_files` | SQLite tables | Managed by LRU cleanup policies per provider. |
 | Scheduled Task Runtime State | `TaskScheduler` (`scheduler:task:<id>`) | SQLite `global_kv` | Subscription `auto_update` flag synchronized bidirectionally with `config_subscription` task enabled state. |
 | UI Ephemeral Chrome Prefs | `storageKeys.ts` (`prismplay_*`) | `localStorage` | Strictly limited to pure browser chrome flags (`prismplay_sidebar_collapsed`, `prismplay_announcement_ack_version`). |
-| High-Frequency Playback Telemetry | `MpvController` / `LocalProxyServer` -> `PlayerViewportContext` | In-memory only | `mpv:state`, `proxy:stats`, and `videoCutout` isolated from main `AppContext` to prevent full-tree React re-renders. |
+| High-Frequency Playback Telemetry | `MpvController` / `LocalProxyServer` -> `PlayerTelemetryContext` & `PlayerViewportContext` | In-memory only | `mpv:state` + `proxy:stats` (`telemetryStore.tsx`) and `videoCutout` (`viewportStore.tsx`) isolated from main `AppContext` to prevent full-tree React re-renders. |
 | Active Play & Danmaku Caches | Ref-backed bounded LRU in session store | In-memory (`UnifiedPlaySession`) | Unified around `UnifiedPlaySession`; cleared on `reloadAllData()` / `factory_reset`. |
 | Download Queue State | `DownloadManager` -> `DownloadStoreContext` | SQLite `download_tasks` | Single frontend subscription shared by `DownloadBubble` and `DownloadsPage`. |
 
@@ -84,10 +84,26 @@ Strict unidirectional dependency flow (`Upper Layer -> Lower Layer`; zero upward
 | Capability | Canonical Technology | Rule |
 |---|---|---|
 | Desktop Shell & IPC | Tauri 2 (`@tauri-apps/api` v2) | All `invoke` calls go through `src/lib/api.ts`; all events/dialogs/window/opener calls go through `src/lib/tauri.ts`. |
-| Frontend UI & Styling | React 18 + TypeScript 5 (`strict` + `noUnusedLocals` + `noUnusedParameters`) + Tailwind CSS 3 + CSS Custom Properties | Use canonical UI primitives (`Modal`, `Drawer`, `ConfirmDialog`, `Select`, `CapsuleSwitch`, `Toast`) and centralized z-index tokens. |
-| Chinese Variant Conversion | Lightweight / backend-assisted Chinese S<->T conversion | Avoid synchronous or unnecessary 1.2 MB full-locale `opencc-js` bundle loads. |
-| Backend Async & HTTP | Tokio + Axum 0.8 + Reqwest 0.12 (`rustls-tls`) | Construct clients via `http_client.rs`; enforce `ssrf::parse_proxy_url` and `ssrf::sanitize_header_value` on untrusted/remote URLs; never use `.danger_accept_invalid_certs(true)` globally. |
-| Persistence | `rusqlite` 0.32 (bundled SQLite, WAL mode) | Multi-write mutations must execute inside explicit SQLite transactions. |
-| Media Playback | Embedded `libmpv` C FFI + JSON IPC | Canvas overlay is the active danmaku renderer for embedded playback. |
-| Embedded Scripting | `rquickjs` 0.15 | 64 MiB memory cap, execution deadline, `Rc` inside single-threaded JS context, and mandatory SSRF protection on `__host_fetch`. |
-| Logging & Diagnostics | `tracing` + `tracing-subscriber` | Zero `println!`/`eprintln!`; background failures logged at `warn!`/`error!`, never silently dropped at `debug!` or `let _ =`. |
+| Frontend UI & Styling | React 18 + TypeScript 5 (`strict` + `noUnusedLocals` + `noUnusedParameters`) + Tailwind CSS 3 + CSS Custom Properties | Use canonical UI primitives (`Modal`, `Drawer`, `ConfirmDialog`, `Select`, `CapsuleSwitch`, `BackToTopButton`, `Toast`), unified `useStackedEscape`, and centralized `Z_LAYERS` (`src/lib/zIndex.ts`). |
+| Chinese Variant Conversion | `opencc-js/core` + slim locale dictionaries (`src/lib/opencc.ts`) | Lazy-loaded narrow dictionaries (`~115 kB` total chunks, `-90.5%` vs `1.2 MB` full `opencc-js` entry); full `opencc-js` import banned by `pnpm check:arch`. |
+| Backend Async & HTTP | Tokio + Axum 0.8 + Reqwest 0.12 (`rustls-tls`) | Construct clients via `http_client.rs`; enforce `ssrf::parse_proxy_url`, `ssrf_redirect_policy`, and `ssrf::sanitize_header_value` on untrusted/remote URLs (`Policy::limited` and `.danger_accept_invalid_certs(true)` banned by `pnpm check:arch`). |
+| Persistence | `rusqlite` 0.32 (bundled SQLite, WAL mode) | `ReentrantMutex<Connection>` with nestable `in_savepoint` SQLite savepoints around multi-write mutations and backup imports. |
+| Media Playback | Embedded `libmpv` C FFI + JSON IPC | Canvas overlay is the active danmaku renderer for embedded playback; `playback::launch_media_on_mpv` is the sole backend playback launcher. |
+| Embedded Scripting | `rquickjs` 0.15 | 64 MiB memory cap, execution deadline, `Rc` inside single-threaded JS context, externalized `script_engine_bootstrap.js`, and mandatory SSRF protection on `__host_fetch`. |
+| Logging & Diagnostics | `tracing` + `tracing-subscriber` | Zero `println!`/`eprintln!`/`dbg!` in production code (enforced by `pnpm check:arch`); background failures logged at `warn!`/`error!`. |
+
+---
+
+## 5. Automated Architectural Enforcement
+
+All architectural invariants are continuously enforced by local gates and `.github/workflows/ci.yml`:
+1. **`pnpm check:arch` (`scripts/check-architecture.mjs`)**:
+   - Strict 1:1 Tauri IPC command parity between `src-tauri/src/lib.rs` and `src/lib/api.ts`, plus zero dead `api.*` wrappers.
+   - Strict 6-layer unidirectional dependency DAG (`types < lib < store < hooks < components < pages`) and zero circular imports across all 116 TypeScript files.
+   - Zero `@tauri-apps/*` imports outside `src/lib/{api,tauri}.ts` and zero `localStorage` usage outside `src/lib/{storageKeys,localSettings}.ts`.
+   - Zero `any`, `@ts-ignore`, `@ts-expect-error`, `@ts-nocheck`, legacy `mpv-cutout-active` selectors, or full `opencc-js` imports.
+   - Zero `.danger_accept_invalid_certs(true)`, zero `Policy::limited(...)` outside `http_client.rs`, and zero `println!`/`eprintln!`/`dbg!` across all 52 Rust production modules.
+2. **`pnpm test` (`scripts/run-tests.mjs` + `tests/*.test.ts`)**:
+   - Fast esbuild + `node --test` contract & domain unit suite including 19-struct `DEFAULT_SETTINGS` <-> Rust `models.rs` JSON field parity and 47-key MoonTVPlus preference round-trip tests.
+3. **`cargo clippy --lib --bins --tests --no-deps -- -D warnings` & `cargo test --lib`**:
+   - Zero-warning Rust compilation and 107 unit & regression tests covering SSRF, singleflight RAII cancellation, trial-validated settings recovery, and transactional backup savepoint rollback.

@@ -101,7 +101,7 @@ if (!handlerMatch) {
   } else {
     const apiBody = apiClean.slice(apiObjStart);
     const apiMethods = [];
-    for (const m of apiBody.matchAll(/^ {2}([a-zA-Z0-9_]+)\s*:\s*\(/gm)) {
+    for (const m of apiBody.matchAll(/^ {2}(?:async\s+)?([a-zA-Z0-9_]+)\s*(?::\s*(?:async\s*)?\(|\()/gm)) {
       apiMethods.push(m[1]);
     }
 
@@ -153,7 +153,7 @@ for (const file of tsFiles) {
       violations.push(`[Type Hygiene] ${relPath} contains forbidden directive \`${directive}\``);
     }
   }
-  if (/(?::\s*any\b|\bas\s+any\b|<\s*any\s*>)/.test(clean)) {
+  if (/(?::\s*any\b|\bas\s+any\b|<\s*any\s*>|,\s*any\s*>|\bany\s*\[\])/.test(clean)) {
     violations.push(`[Type Hygiene] ${relPath} contains forbidden \`any\` type escape`);
   }
 
@@ -238,26 +238,17 @@ for (const file of tsFiles) {
     const relTo = rel(target);
     const toLayer = getLayer(relTo);
 
-    if (
-      (fromLayer === 'types' && LAYER_RANK[toLayer] > LAYER_RANK.types) ||
-      (fromLayer === 'lib' && LAYER_RANK[toLayer] > LAYER_RANK.lib) ||
-      (fromLayer === 'store' && LAYER_RANK[toLayer] > LAYER_RANK.store) ||
-      (fromLayer === 'hooks' && LAYER_RANK[toLayer] > LAYER_RANK.hooks)
-    ) {
+    if (LAYER_RANK[fromLayer] < LAYER_RANK.app && LAYER_RANK[toLayer] > LAYER_RANK[fromLayer]) {
       violations.push(
         `[Layering Violation] ${relFrom} (${fromLayer}) must not import upward layer ${relTo} (${toLayer})`
       );
     }
 
-    if (['types', 'lib', 'store', 'hooks'].includes(fromLayer) &&
-        ['types', 'lib', 'store', 'hooks'].includes(toLayer) &&
-        relFrom !== relTo) {
+    if (relFrom !== relTo) {
       edges.push(relTo);
     }
   }
-  if (['types', 'lib', 'store', 'hooks'].includes(fromLayer)) {
-    graph.set(relFrom, edges);
-  }
+  graph.set(relFrom, edges);
 }
 
 // Detect cycles in core layers (`types`, `lib`, `store`, `hooks`)
@@ -296,13 +287,18 @@ for (const node of graph.keys()) {
 for (const file of rsFiles) {
   const relPath = rel(file);
   const raw = fs.readFileSync(file, 'utf8');
-  // Strip everything from `#[cfg(test)]` onward (unit test modules at bottom of file)
-  const prodPart = raw.split('#[cfg(test)]')[0];
+  // Strip `#[cfg(test)] mod ...` blocks without truncating files that have mid-file `#[cfg(test)] fn` helpers
+  const prodPart = raw.split(/#\[cfg\(test\)\]\s*mod\s+/)[0];
   const cleanProd = stripJsComments(prodPart);
 
   if (/danger_accept_invalid_certs\s*\(\s*true\s*\)/.test(cleanProd)) {
     violations.push(
       `[Rust TLS Security] ${relPath} disables TLS certificate verification via danger_accept_invalid_certs(true)`
+    );
+  }
+  if (relPath !== 'src-tauri/src/http_client.rs' && /Policy::limited\s*\(/.test(cleanProd)) {
+    violations.push(
+      `[Rust SSRF Redirect Hygiene] ${relPath} uses raw Policy::limited(...) instead of http_client::ssrf_redirect_policy(...)`
     );
   }
   if (/\b(?:println|eprintln|dbg)!\s*\(/.test(cleanProd)) {

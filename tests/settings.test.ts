@@ -113,6 +113,14 @@ describe('settings SSoT & Rust <-> TypeScript contract parity', () => {
     for (const [k, v] of Object.entries(patch)) {
       assert.equal(extracted[k], v, `Roundtrip mismatch on MoonTVPlus key \`${k}\``);
     }
+
+    // Float strings must round cleanly to integers for Rust u32 IPC deserialization
+    const floatRes = applyLocalPrefsToSettings(DEFAULT_SETTINGS, {
+      seekStepSeconds: '7.6',
+      quickForwardSeconds: '42.4',
+    });
+    assert.equal(floatRes.nextSettings.mpv.seekStepSeconds, 8);
+    assert.equal(floatRes.nextSettings.mpv.quickForwardSeconds, 42);
   });
 
   it('recovers missing nested fields non-destructively in mergeWithDefaultSettings', () => {

@@ -63,7 +63,7 @@ pub struct QuarkSession {
     pub passcode: String,
     pub share_id: String,
     pub share_token: String,
-    pub files: Vec<QuarkShareFile>,
+    pub(crate) files: Vec<QuarkShareFile>,
     pub subtitles: Vec<QuarkSubtitleFile>,
     pub saved_file_ids: HashMap<String, String>,
     pub play_url_caches: HashMap<String, CachedPlayUrls>,
@@ -73,7 +73,7 @@ pub struct QuarkSession {
 }
 
 impl QuarkSession {
-    pub fn to_info(&self) -> QuarkSessionInfo {
+    pub(crate) fn to_info(&self) -> QuarkSessionInfo {
         QuarkSessionInfo {
             id: self.id.clone(),
             title: self.title.clone(),
@@ -415,7 +415,7 @@ impl QuarkService {
         Ok(files)
     }
 
-    pub async fn open_share_session(
+    pub(crate) async fn open_share_session(
         &self,
         cookie: &str,
         raw_input: &str,
@@ -944,7 +944,7 @@ impl QuarkService {
         Ok(saved_fid)
     }
 
-    pub async fn ensure_episode_saved(
+    pub(crate) async fn ensure_episode_saved(
         &self,
         session_id: &str,
         episode_index: usize,

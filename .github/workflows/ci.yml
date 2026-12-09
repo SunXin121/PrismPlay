@@ -52,8 +52,16 @@ jobs:
         timeout-minutes: 10
         run: |
           set -euo pipefail
-          sudo DEBIAN_FRONTEND=noninteractive apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+          APT_OPTS=(
+            -o Acquire::ForceIPv4=true
+            -o Acquire::Retries=3
+            -o Acquire::http::Timeout=15
+            -o Acquire::https::Timeout=15
+            -o Dpkg::Options::=--force-confdef
+            -o Dpkg::Options::=--force-confold
+          )
+          sudo DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTS[@]}" update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTS[@]}" install -y --no-install-recommends \
             build-essential \
             curl \
             wget \
@@ -79,7 +87,7 @@ jobs:
         run: pnpm build
 
       - name: Run Rust Clippy (-D warnings)
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --lib --tests --no-deps -- -D warnings
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --lib --bins --tests --no-deps -- -D warnings
 
       - name: Run Rust unit & regression tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib

@@ -77,7 +77,7 @@ export const DetailPage: React.FC<DetailPageProps> = ({
     useApp();
   const hasTmdb = Boolean(settings.tmdb.apiKey.trim());
 
-  const correctionKey = useMemo(
+  const initialCorrectionKeys = useMemo(
     () =>
       buildCorrectionKeys({
         mediaType,
@@ -85,7 +85,7 @@ export const DetailPage: React.FC<DetailPageProps> = ({
         doubanId: doubanId || seed?.doubanId,
         bangumiId: bangumiId || seed?.bangumiId,
         title: initialTitle || seed?.title,
-      }).primaryKey,
+      }),
     [bangumiId, doubanId, id, initialTitle, mediaType, seed?.bangumiId, seed?.doubanId, seed?.title]
   );
 
@@ -131,7 +131,7 @@ export const DetailPage: React.FC<DetailPageProps> = ({
   const [quickSourcesLoading, setQuickSourcesLoading] = useState(false);
   const [resourceTab, setResourceTab] = useState<'sources' | 'pansou'>('pansou');
 
-  // 1. Load persisted SQLite metadata correction first
+  // 1. Load persisted SQLite metadata correction first across primary + fallback keys
   useEffect(() => {
     if (!isTauriRuntime()) {
       setCorrLoaded(true);
@@ -139,21 +139,29 @@ export const DetailPage: React.FC<DetailPageProps> = ({
     }
     let cancelled = false;
     setCorrLoaded(false);
-    api
-      .getMetadataCorrection(correctionKey)
-      .then((c) => {
-        if (!cancelled) setCorrection(c);
-      })
-      .catch(() => {
-        if (!cancelled) setCorrection(null);
-      })
-      .finally(() => {
-        if (!cancelled) setCorrLoaded(true);
-      });
+    const candidates = [
+      initialCorrectionKeys.primaryKey,
+      ...initialCorrectionKeys.fallbackKeys,
+    ];
+    (async () => {
+      let resolved: MetadataCorrection | null = null;
+      for (const key of candidates) {
+        const found = await api.getMetadataCorrection(key).catch(() => null);
+        if (cancelled) return;
+        if (found) {
+          resolved = found;
+          break;
+        }
+      }
+      if (!cancelled) {
+        setCorrection(resolved);
+        setCorrLoaded(true);
+      }
+    })();
     return () => {
       cancelled = true;
     };
-  }, [correctionKey]);
+  }, [initialCorrectionKeys]);
 
   const effectiveMediaType: 'movie' | 'tv' =
     correction?.mediaType === 'tv'
@@ -305,6 +313,57 @@ export const DetailPage: React.FC<DetailPageProps> = ({
           ? 'tv'
           : effectiveMediaType;
 
+  const activeCorrectionKeys = useMemo(
+    () =>
+      buildCorrectionKeys({
+        mediaType: activeMt,
+        tmdbId: activeTmdbId,
+        doubanId: effectiveDoubanId || doubanDetail?.id,
+        bangumiId: bangumiId || seed?.bangumiId,
+        title:
+          correction?.title ||
+          tmdbDetail?.title ||
+          doubanDetail?.title ||
+          bgmSubject?.nameCn ||
+          bgmSubject?.name ||
+          initialTitle ||
+          seed?.title,
+      }),
+    [
+      activeMt,
+      activeTmdbId,
+      bangumiId,
+      bgmSubject?.name,
+      bgmSubject?.nameCn,
+      correction?.title,
+      doubanDetail?.id,
+      doubanDetail?.title,
+      effectiveDoubanId,
+      initialTitle,
+      seed?.bangumiId,
+      seed?.title,
+      tmdbDetail?.title,
+    ]
+  );
+  const correctionKey = activeCorrectionKeys.primaryKey;
+
+  // If Douban/Bangumi resolved a TMDB ID dynamically, also check for a correction saved under `tmdb:<mt>:<id>`
+  useEffect(() => {
+    if (!isTauriRuntime() || correction || correctionKey === initialCorrectionKeys.primaryKey) {
+      return;
+    }
+    let cancelled = false;
+    api
+      .getMetadataCorrection(correctionKey)
+      .then((found) => {
+        if (!cancelled && found) setCorrection(found);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [correction, correctionKey, initialCorrectionKeys.primaryKey]);
+
   const epCorrectionKey = useMemo(
     () => `${correctionKey}:S${selectedSeason}`,
     [correctionKey, selectedSeason]
@@ -313,9 +372,14 @@ export const DetailPage: React.FC<DetailPageProps> = ({
   useEffect(() => {
     if (!isTauriRuntime()) return;
     let cancelled = false;
+    const allMetaKeys = [
+      activeCorrectionKeys.primaryKey,
+      ...activeCorrectionKeys.fallbackKeys,
+    ];
+    const candidates = allMetaKeys.flatMap((k) =>
+      selectedSeason === 1 ? [`${k}:S1`, k] : [`${k}:S${selectedSeason}`]
+    );
     (async () => {
-      const candidates =
-        selectedSeason === 1 ? [epCorrectionKey, correctionKey] : [epCorrectionKey];
       for (const key of candidates) {
         const found = await api.getEpisodeTitleCorrection(key).catch(() => null);
         if (cancelled) return;
@@ -329,7 +393,7 @@ export const DetailPage: React.FC<DetailPageProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [correctionKey, epCorrectionKey, selectedSeason]);
+  }, [activeCorrectionKeys, selectedSeason]);
 
   useEffect(() => {
     if (!isTauriRuntime() || activeMt !== 'tv' || !tmdbDetail || !hasTmdb) return;

@@ -52,6 +52,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ initialTab = 'favorite
     navigate,
     replaceRoute,
     openQuarkAndPlay,
+    openNetdiskAndPlay,
     openDirectUrlAndPlay,
     openSourceItemAndPlay,
     openPlayRecord,
@@ -525,6 +526,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ initialTab = 'favorite
                     navigate,
                     openSourceItemAndPlay,
                     openQuarkAndPlay,
+                    openNetdiskAndPlay,
                     openDirectUrlAndPlay,
                   });
                 }}

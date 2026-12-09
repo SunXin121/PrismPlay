@@ -24,6 +24,7 @@ import {
   LOCAL_PREF_DEFS,
   LOCAL_SETTINGS_KEYS,
   applyLocalPrefsToSettings,
+  applyLocalSettingsSnapshot,
   clearLocalPrefsStorage,
   extractLocalPrefsFromSettings,
   readLocalSettingsSnapshot,
@@ -70,6 +71,7 @@ export const SystemSettingsSection: React.FC = () => {
   const [auxLocalPrefs, setAuxLocalPrefs] = useState<Record<string, string>>(() =>
     readLocalSettingsSnapshot()
   );
+  const [prefDrafts, setPrefDrafts] = useState<Record<string, string>>({});
   const localPrefs = extractLocalPrefsFromSettings(settings, auxLocalPrefs);
 
   // T7.4 Migration & Reset
@@ -104,6 +106,12 @@ export const SystemSettingsSection: React.FC = () => {
   }, [loadInfo]);
 
   const setPrefValue = (key: string, val: string) => {
+    setPrefDrafts((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
     const { nextSettings } = applyLocalPrefsToSettings(settings, { [key]: val });
     setAuxLocalPrefs(readLocalSettingsSnapshot());
     void updateSettings(nextSettings, true);
@@ -147,9 +155,17 @@ export const SystemSettingsSection: React.FC = () => {
       if (res.localPrefsImported > 0) {
         const synced = await api.localPrefsLoad().catch(() => ({}));
         const freshSettings = await api.getSettings().catch(() => settings);
-        const { nextSettings } = applyLocalPrefsToSettings(freshSettings, synced);
-        await updateSettings(nextSettings, true);
+        if (!res.settingsImported && conflictStrategy !== 'skip') {
+          const { nextSettings } = applyLocalPrefsToSettings(freshSettings, synced);
+          await updateSettings(nextSettings, true);
+        } else {
+          applyLocalSettingsSnapshot({
+            ...synced,
+            ...extractLocalPrefsFromSettings(freshSettings, synced),
+          });
+        }
         setAuxLocalPrefs(readLocalSettingsSnapshot());
+        setPrefDrafts({});
       }
       await loadInfo();
       showToast(res.message, 'success');
@@ -458,8 +474,21 @@ export const SystemSettingsSection: React.FC = () => {
                     ) : (
                       <input
                         type={def.kind === 'number' ? 'number' : 'text'}
-                        value={cur}
-                        onChange={(e) => setPrefValue(def.key, e.target.value)}
+                        value={prefDrafts[def.key] ?? cur}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          setPrefDrafts((prev) => ({ ...prev, [def.key]: v }));
+                        }}
+                        onBlur={() => {
+                          if (def.key in prefDrafts) {
+                            setPrefValue(def.key, prefDrafts[def.key]);
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && def.key in prefDrafts) {
+                            e.currentTarget.blur();
+                          }
+                        }}
                         className="w-32 px-2 py-1 rounded-lg text-[11px] font-mono bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700"
                       />
                     )}

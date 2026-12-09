@@ -13,6 +13,7 @@ import {
   Star,
   Trash2,
 } from 'lucide-react';
+import { useStackedEscape } from '@/components/Modal';
 import { Z_LAYERS } from '@/lib/zIndex';
 import { useApp } from '@/store/appStore';
 import type { RateBadgeStyle } from '@/types';
@@ -108,24 +109,21 @@ export const VideoCard: React.FC<VideoCardProps> = React.memo(({
     }
   }, [posterUrl]);
 
+  useStackedEscape(Boolean(ctxMenu), () => setCtxMenu(null));
+
   useEffect(() => {
     if (!ctxMenu) return;
     const close = () => setCtxMenu(null);
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') close();
-    };
     const onPointerDown = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         close();
       }
     };
-    window.addEventListener('keydown', onKey);
     window.addEventListener('mousedown', onPointerDown);
     window.addEventListener('scroll', close, true);
     window.addEventListener('resize', close);
     window.addEventListener(CONTEXT_CLOSE_EVENT, close);
     return () => {
-      window.removeEventListener('keydown', onKey);
       window.removeEventListener('mousedown', onPointerDown);
       window.removeEventListener('scroll', close, true);
       window.removeEventListener('resize', close);

@@ -380,6 +380,14 @@ export const TvBoxBridgeTab: React.FC<TvBoxBridgeTabProps> = ({ setDraft }) => {
     );
   }, [overview?.sites, siteFilter]);
 
+  const allSelectableSiteKeys = useMemo(
+    () =>
+      (overview?.sites ?? [])
+        .filter((s) => !s.blocked && !s.isLocal && !s.unsupported)
+        .map((s) => s.key),
+    [overview?.sites]
+  );
+
   const selectableSiteKeys = useMemo(
     () =>
       filteredSites
@@ -388,7 +396,7 @@ export const TvBoxBridgeTab: React.FC<TvBoxBridgeTabProps> = ({ setDraft }) => {
     [filteredSites]
   );
 
-  const batch = useBatchSelection(selectableSiteKeys);
+  const batch = useBatchSelection(selectableSiteKeys, allSelectableSiteKeys);
   const {
     batchMode,
     selectedKeys: selectedSiteKeys,

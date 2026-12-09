@@ -1792,9 +1792,8 @@ impl Database {
     }
 
     pub fn apply_video_sources_order(&self, ordered_keys: &[String]) -> AppResult<()> {
-        let conn = self.conn.lock();
-        conn.execute_batch("BEGIN IMMEDIATE TRANSACTION;")?;
-        let res = (|| -> AppResult<()> {
+        self.in_savepoint("apply_video_sources_order", || {
+            let conn = self.conn.lock();
             let mut stmt =
                 conn.prepare("UPDATE video_sources SET sort_order = ?1 WHERE key = ?2")?;
             let mut seen = HashSet::new();
@@ -1822,17 +1821,7 @@ impl Database {
                 idx += 1;
             }
             Ok(())
-        })();
-        match res {
-            Ok(()) => {
-                conn.execute_batch("COMMIT;")?;
-                Ok(())
-            }
-            Err(e) => {
-                let _ = conn.execute_batch("ROLLBACK;");
-                Err(e)
-            }
-        }
+        })
     }
 
     // ─── Source Scripts (Phase 1: T1.5 ~ T1.7) ───────────────────────────────
@@ -3069,38 +3058,107 @@ fn deserialize_settings_non_destructive(json_str: &str) -> AppSettings {
                 warn!("[db] AppSettings JSON syntax unrecoverable; falling back to defaults");
                 return AppSettings::default();
             };
-            let Ok(mut base) = serde_json::to_value(AppSettings::default()) else {
-                return AppSettings::default();
-            };
-            merge_json_type_compatible(&mut base, patch);
-            serde_json::from_value(base).unwrap_or_default()
+            deserialize_settings_value_non_destructive(&patch).0
         }
     }
 }
 
-fn merge_json_type_compatible(target: &mut serde_json::Value, patch: serde_json::Value) {
+/// Recover all valid `AppSettings` fields and valid array items from a JSON object,
+/// returning `(recovered_settings, had_schema_warnings)`.
+pub(crate) fn deserialize_settings_value_non_destructive(
+    patch: &serde_json::Value,
+) -> (AppSettings, bool) {
+    if let Ok(parsed) = serde_json::from_value::<AppSettings>(patch.clone()) {
+        return (parsed, false);
+    }
+    let Ok(mut base) = serde_json::to_value(AppSettings::default()) else {
+        return (AppSettings::default(), true);
+    };
+    let mut path = Vec::new();
+    merge_json_validated(&mut base, &mut path, patch);
+    (serde_json::from_value(base).unwrap_or_default(), true)
+}
+
+fn json_value_at_mut<'a>(
+    mut cur: &'a mut serde_json::Value,
+    path: &[String],
+) -> Option<&'a mut serde_json::Value> {
+    for key in path {
+        cur = cur.as_object_mut()?.get_mut(key)?;
+    }
+    Some(cur)
+}
+
+fn merge_json_validated(
+    base_root: &mut serde_json::Value,
+    path: &mut Vec<String>,
+    patch: &serde_json::Value,
+) {
     use serde_json::Value;
-    match (target, patch) {
-        (Value::Object(dst), Value::Object(src)) => {
-            for (k, v) in src {
-                if let Some(existing) = dst.get_mut(&k) {
-                    merge_json_type_compatible(existing, v);
+    let Some(patch_obj) = patch.as_object() else {
+        return;
+    };
+    let existing_keys: Vec<(String, bool, bool)> =
+        match json_value_at_mut(base_root, path).and_then(Value::as_object_mut) {
+            Some(dst) => dst
+                .iter()
+                .map(|(k, v)| (k.clone(), v.is_object(), v.is_array()))
+                .collect(),
+            None => return,
+        };
+
+    for (key, dst_is_obj, dst_is_arr) in existing_keys {
+        let Some(src_val) = patch_obj.get(&key) else {
+            continue;
+        };
+        path.push(key);
+        if dst_is_obj && src_val.is_object() {
+            merge_json_validated(base_root, path, src_val);
+        } else if dst_is_arr {
+            if let Some(items) = src_val.as_array() {
+                let prev = json_value_at_mut(base_root, path)
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                if let Some(slot) = json_value_at_mut(base_root, path) {
+                    *slot = Value::Array(items.clone());
+                }
+                if serde_json::from_value::<AppSettings>(base_root.clone()).is_err() {
+                    if let Some(slot) = json_value_at_mut(base_root, path) {
+                        *slot = Value::Array(Vec::new());
+                    }
+                    if serde_json::from_value::<AppSettings>(base_root.clone()).is_err() {
+                        if let Some(slot) = json_value_at_mut(base_root, path) {
+                            *slot = prev;
+                        }
+                    } else {
+                        for item in items {
+                            if let Some(Value::Array(arr)) = json_value_at_mut(base_root, path) {
+                                arr.push(item.clone());
+                            }
+                            if serde_json::from_value::<AppSettings>(base_root.clone()).is_err() {
+                                if let Some(Value::Array(arr)) = json_value_at_mut(base_root, path)
+                                {
+                                    arr.pop();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            let prev = json_value_at_mut(base_root, path)
+                .cloned()
+                .unwrap_or(Value::Null);
+            if let Some(slot) = json_value_at_mut(base_root, path) {
+                *slot = src_val.clone();
+            }
+            if serde_json::from_value::<AppSettings>(base_root.clone()).is_err() {
+                if let Some(slot) = json_value_at_mut(base_root, path) {
+                    *slot = prev;
                 }
             }
         }
-        (dst @ Value::Bool(_), v @ Value::Bool(_)) => *dst = v,
-        (dst @ Value::String(_), v @ Value::String(_)) => *dst = v,
-        (Value::Number(n_dst), Value::Number(n_src)) => {
-            let compatible = (n_dst.is_f64() && (n_src.is_f64() || n_src.is_i64() || n_src.is_u64()))
-                || (n_dst.is_u64() && n_src.is_u64())
-                || (n_dst.is_i64() && (n_src.is_i64() || n_src.is_u64()));
-            if compatible {
-                *n_dst = n_src;
-            }
-        }
-        (dst @ Value::Array(_), v @ Value::Array(_)) => *dst = v,
-        (dst, v) if dst.is_null() => *dst = v,
-        _ => {}
+        path.pop();
     }
 }
 
@@ -3548,6 +3606,12 @@ mod tests {
                 params![r#"{
                     "theme": "light",
                     "quark": { "cookie": "__puus=my_secret_cookie", "maxTempFiles": "not-a-number" },
+                    "mpv": { "seekStepSeconds": -5, "quickForwardSeconds": 45 },
+                    "customCategories": [
+                        { "name": "科幻佳片", "type": "movie", "query": "科幻", "from": "custom" },
+                        { "name": 12345, "type": ["invalid_array"] },
+                        { "name": "悬疑剧场", "type": "tv", "query": "悬疑", "from": "custom" }
+                    ],
                     "appearance": { "builtInTheme": "purple_dream" }
                 }"#],
             )
@@ -3559,6 +3623,11 @@ mod tests {
         assert_eq!(recovered.quark.cookie, "__puus=my_secret_cookie");
         assert_eq!(recovered.appearance.built_in_theme, "purple_dream");
         assert_eq!(recovered.quark.max_temp_files, AppSettings::default().quark.max_temp_files);
+        assert_eq!(recovered.mpv.seek_step_seconds, AppSettings::default().mpv.seek_step_seconds);
+        assert_eq!(recovered.mpv.quick_forward_seconds, 45);
+        assert_eq!(recovered.custom_categories.len(), 2);
+        assert_eq!(recovered.custom_categories[0].name, "科幻佳片");
+        assert_eq!(recovered.custom_categories[1].name, "悬疑剧场");
 
         // Verify nested savepoint rollback preserves data even after inner `factory_reset`!
         let err = db.in_savepoint("outer_import", || -> AppResult<()> {

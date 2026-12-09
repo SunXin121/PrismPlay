@@ -395,6 +395,7 @@ function stageMacOS() {
     prev &&
     prev.platform === 'darwin' &&
     prev.arch === process.arch &&
+    (prev.customDir || '') === (customDir || '') &&
     prev.sourceRealPath === realMpv &&
     prev.sourceSize === stat.size &&
     prev.sourceMtimeMs === stat.mtimeMs &&
@@ -429,7 +430,13 @@ function stageMacOS() {
         resolved = path.resolve(path.dirname(item.src), dep.split('/').slice(1).join('/'));
       } else if (dep.startsWith('@rpath/')) {
         const name = dep.slice('@rpath/'.length);
-        const search = [path.dirname(item.src), '/opt/homebrew/lib', '/usr/local/lib'];
+        const search = [
+          path.dirname(item.src),
+          ...(customDir ? [customDir] : []),
+          '/opt/homebrew/lib',
+          '/usr/local/lib',
+          '/opt/local/lib',
+        ];
         resolved = search.map((d) => path.join(d, name)).find((p) => fs.existsSync(p)) || '';
       }
       if (!resolved || !fs.existsSync(resolved)) continue;
@@ -464,6 +471,7 @@ function stageMacOS() {
   writeManifest({
     platform: 'darwin',
     arch: process.arch,
+    customDir: customDir || '',
     entry: 'libmpv.2.dylib',
     sourceRealPath: realMpv,
     sourceSize: stat.size,
@@ -516,6 +524,7 @@ function stageWindows() {
     prev &&
     prev.platform === 'win32' &&
     prev.arch === process.arch &&
+    (prev.customDir || '') === (customDir || '') &&
     prev.sourceRealPath === foundPath &&
     prev.sourceSize === stat.size &&
     prev.sourceMtimeMs === stat.mtimeMs &&
@@ -550,6 +559,7 @@ function stageWindows() {
   writeManifest({
     platform: 'win32',
     arch: process.arch,
+    customDir: customDir || '',
     entry: entryName,
     sourceRealPath: foundPath,
     sourceSize: stat.size,

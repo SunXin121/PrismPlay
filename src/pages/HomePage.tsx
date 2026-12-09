@@ -114,6 +114,7 @@ export const HomePage: React.FC = () => {
     favoriteKeys,
     toggleFavorite,
     openQuarkAndPlay,
+    openNetdiskAndPlay,
     openDirectUrlAndPlay,
     openSourceItemAndPlay,
     navigationAction,
@@ -756,6 +757,7 @@ export const HomePage: React.FC = () => {
                         navigate,
                         openSourceItemAndPlay,
                         openQuarkAndPlay,
+                        openNetdiskAndPlay,
                         openDirectUrlAndPlay,
                       })
                     }

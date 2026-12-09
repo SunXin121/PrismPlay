@@ -1,4 +1,5 @@
 use crate::error::{AppError, AppResult};
+use crate::http_client::{ssrf_redirect_policy, DEFAULT_BROWSER_UA};
 use crate::models::{MediaHttpHeaders, WebLiveQualityItem, WebLiveStreamInfo};
 use base64::Engine;
 use md5::{Digest, Md5};
@@ -10,7 +11,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const CHROME_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+const CHROME_UA: &str = DEFAULT_BROWSER_UA;
 const DEFAULT_DOUYIN_TTWID: &str = "ttwid=1%7C2iDIYVmjzMcpZ20fcaFde0VghXAA3NaNXE_SLR68IyE%7C1761045455%7Cab35197d5cfb21df6cbb2fa7ef1c9262206b062c315b9d04da746d0b37dfbc7d";
 
 pub struct WebLiveService {
@@ -22,7 +23,7 @@ impl WebLiveService {
         let client = Client::builder()
             .timeout(Duration::from_secs(15))
             .connect_timeout(Duration::from_secs(8))
-            .redirect(reqwest::redirect::Policy::limited(5))
+            .redirect(ssrf_redirect_policy(false, 5))
             .build()?;
         Ok(Self { client })
     }

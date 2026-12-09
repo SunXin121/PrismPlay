@@ -122,11 +122,8 @@ export function useBatchSelection<K extends string | number>(
   }, []);
 
   const toggleBatchMode = useCallback(() => {
-    setBatchMode((prev) => {
-      if (prev) setSelectedKeys(new Set());
-      else setSelectedKeys(new Set());
-      return !prev;
-    });
+    setBatchMode((prev) => !prev);
+    setSelectedKeys(new Set());
   }, []);
 
   return {

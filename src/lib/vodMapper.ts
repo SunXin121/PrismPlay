@@ -58,7 +58,7 @@ export interface FavoriteRouterActions {
   navigate: (route: AppRoute) => void;
   openSourceItemAndPlay: (item: CmsVideoItem) => Promise<void>;
   openQuarkAndPlay: (shareUrl: string, passcode?: string, meta?: PlayContextMeta) => Promise<void>;
-  openNetdiskAndPlay?: (
+  openNetdiskAndPlay: (
     shareUrl: string,
     passcode?: string,
     meta?: PlayContextMeta,
@@ -130,8 +130,14 @@ export function routeFavoriteItem(fav: FavoriteItem, actions: FavoriteRouterActi
     return;
   }
 
-  if (fav.itemType.startsWith('netdisk:') && fav.shareUrl && actions.openNetdiskAndPlay) {
-    void actions.openNetdiskAndPlay(fav.shareUrl, fav.passcode || '', meta, fav.itemType);
+  const netdiskHint = fav.itemType.startsWith('netdisk:')
+    ? fav.itemType
+    : fav.source?.startsWith('netdisk:')
+      ? fav.source
+      : null;
+
+  if (netdiskHint && fav.shareUrl) {
+    void actions.openNetdiskAndPlay(fav.shareUrl, fav.passcode || '', meta, netdiskHint);
     return;
   }
 

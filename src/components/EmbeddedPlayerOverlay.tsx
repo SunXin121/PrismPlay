@@ -31,6 +31,7 @@ import {
 import { CustomHeatmap } from '@/components/CustomHeatmap';
 import { DanmakuCanvas } from '@/components/DanmakuCanvas';
 import { LoadingStyle } from '@/components/LoadingStyle';
+import { hasActiveEscapeOverlay } from '@/components/Modal';
 import { api, getErrorMessage, isTauriRuntime } from '@/lib/api';
 import { getSubtitlePriority } from '@/lib/episodeUtils';
 import {
@@ -633,6 +634,7 @@ export const EmbeddedPlayerOverlay: React.FC<EmbeddedPlayerOverlayProps> = ({
   useEffect(() => {
     if (shortcutsDisabled) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || hasActiveEscapeOverlay()) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -759,6 +761,7 @@ export const EmbeddedPlayerOverlay: React.FC<EmbeddedPlayerOverlayProps> = ({
           break;
         case 'Escape':
           if (popover) {
+            e.preventDefault();
             setPopover(null);
             return;
           }
@@ -1059,8 +1062,8 @@ export const EmbeddedPlayerOverlay: React.FC<EmbeddedPlayerOverlayProps> = ({
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    // Only adjust volume on scroll when fullscreen so normal page scrolling never gets hijacked
-    if (!isImmersive || !isCurrentMpv) return;
+    // Only adjust volume on scroll when fullscreen (and not in vertical-episode short-drama mode)
+    if (!isImmersive || !isCurrentMpv || verticalArrowMode === 'episode') return;
     e.preventDefault();
     const delta = e.deltaY < 0 ? 5 : -5;
     const next = Math.min(MAX_VOLUME, Math.max(0, Math.round(mpvState.volume) + delta));

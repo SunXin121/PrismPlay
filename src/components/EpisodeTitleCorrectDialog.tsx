@@ -193,6 +193,9 @@ export const EpisodeTitleCorrectDialog: React.FC<EpisodeTitleCorrectDialogProps>
         sourceHint: sourceHint || 'manual',
         updatedAt: Math.floor(Date.now() / 1000),
       });
+      if (existing?.key && existing.key !== correctionKey) {
+        await api.deleteEpisodeTitleCorrection(existing.key).catch(() => {});
+      }
       showToast(`已保存 ${Object.keys(cleaned).length} 条集数标题纠错`, 'success');
       onSaved(saved);
       onClose();
@@ -208,6 +211,9 @@ export const EpisodeTitleCorrectDialog: React.FC<EpisodeTitleCorrectDialogProps>
     setSaving(true);
     try {
       await api.deleteEpisodeTitleCorrection(correctionKey);
+      if (existing?.key && existing.key !== correctionKey) {
+        await api.deleteEpisodeTitleCorrection(existing.key).catch(() => {});
+      }
       showToast('已恢复默认集数标题', 'info');
       onSaved(null);
       onClose();
