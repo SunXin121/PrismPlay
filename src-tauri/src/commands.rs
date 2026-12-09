@@ -2,7 +2,7 @@ use crate::error::{AppError, AppResult};
 use crate::m3u8::looks_like_m3u8_url;
 use crate::models::{
     AppSettings, DanmakuAnime, DanmakuCacheStats, DanmakuEpisode, DanmakuFilterRule,
-    DanmakuLoadedInfo, DanmakuMatchItem, DanmakuMemoryRecord, DanmakuSettings, DatabaseInfo,
+    DanmakuLoadedInfo, DanmakuMatchItem, DanmakuMemoryRecord, DanmakuSettings,
     EmbeddedViewportRect, EpisodeFilterConfig, EpisodeTitleCorrection, FavoriteItem,
     MpvDetectInfo, MpvPlayMediaRequest, MpvPlayMediaResponse, MpvState, PansouSearchResult,
     PlayRecord, ProxyStats, QuarkPlayUrlItem, QuarkTransferResult, ScheduledTaskInfo,
@@ -63,11 +63,6 @@ pub async fn save_settings(state: State<'_, AppState>, mut settings: AppSettings
 #[tauri::command]
 pub fn set_webview_background(r: f64, g: f64, b: f64) {
     crate::embedded_mpv::set_webview_idle_background(r, g, b);
-}
-
-#[tauri::command]
-pub async fn get_db_info(state: State<'_, AppState>) -> AppResult<DatabaseInfo> {
-    state.db.info()
 }
 
 #[tauri::command]

@@ -1,13 +1,10 @@
 use crate::error::{AppError, AppResult};
 use crate::migration::{export_full_backup, import_backup, KV_LOCAL_PREFS};
 use crate::models::{
-    AppSettings, DeepLinkAction, MigrationImportResult, NotificationRecord, VersionCheckResult,
+    DeepLinkAction, MigrationImportResult, NotificationRecord, VersionCheckResult,
 };
 use crate::state::AppState;
-use crate::version::{
-    check_latest_version, parse_deep_link, register_url_scheme_handler, APP_VERSION,
-    UPSTREAM_BASELINE,
-};
+use crate::version::{check_latest_version, parse_deep_link, APP_VERSION, UPSTREAM_BASELINE};
 use serde::Serialize;
 use std::collections::HashMap;
 use tauri::State;
@@ -73,19 +70,6 @@ pub async fn local_prefs_load(state: State<'_, AppState>) -> AppResult<HashMap<S
         .unwrap_or_default())
 }
 
-#[tauri::command]
-pub async fn local_prefs_save(
-    state: State<'_, AppState>,
-    data: HashMap<String, String>,
-) -> AppResult<usize> {
-    let json = serde_json::to_string(&data)?;
-    if json.len() > 128 * 1024 {
-        return Err(AppError::msg("本地偏好快照超过 128KB 限制"));
-    }
-    state.db.set_global_kv(KV_LOCAL_PREFS, &json)?;
-    Ok(data.len())
-}
-
 // ─── Full Data Migration & MoonTVPlus Compatibility (T7.4) ───────────────────
 
 #[tauri::command]
@@ -120,19 +104,6 @@ pub async fn migration_import_from_file(
     Ok(res)
 }
 
-#[tauri::command]
-pub async fn system_factory_reset(
-    state: State<'_, AppState>,
-    keep_downloads: Option<bool>,
-) -> AppResult<()> {
-    state.db.factory_reset(keep_downloads.unwrap_or(true))?;
-    state
-        .sync_after_settings_mutation(&AppSettings::default())
-        .await;
-    state.proxy.clear_cache();
-    Ok(())
-}
-
 // ─── Version Check, App Metadata & prismplay:// Protocol (T7.5) ──────────────
 
 #[derive(Debug, Clone, Serialize)]
@@ -159,25 +130,13 @@ pub async fn system_get_app_meta() -> AppResult<AppMetaInfo> {
 }
 
 #[tauri::command]
-pub async fn system_check_version(
-    state: State<'_, AppState>,
-    override_repo_url: Option<String>,
-) -> AppResult<VersionCheckResult> {
-    let repo = match override_repo_url {
-        Some(r) => r,
-        None => state.db.load_settings()?.appearance.update_repo_url,
-    };
-    Ok(check_latest_version(&repo).await)
+pub async fn system_check_version() -> AppResult<VersionCheckResult> {
+    Ok(check_latest_version().await)
 }
 
 #[tauri::command]
 pub async fn system_parse_deep_link(raw_url: String) -> AppResult<Option<DeepLinkAction>> {
     Ok(parse_deep_link(&raw_url))
-}
-
-#[tauri::command]
-pub async fn system_register_url_scheme() -> AppResult<String> {
-    register_url_scheme_handler()
 }
 
 #[tauri::command]

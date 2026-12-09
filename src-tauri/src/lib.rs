@@ -375,7 +375,6 @@ pub fn run() {
             commands::get_settings,
             commands::save_settings,
             commands::set_webview_background,
-            commands::get_db_info,
             commands::quark_validate_cookie,
             commands::quark_open_share_unified,
             commands::quark_get_session_unified,
@@ -594,14 +593,11 @@ pub fn run() {
             system_commands::notification_clear,
             system_commands::notification_send_test,
             system_commands::local_prefs_load,
-            system_commands::local_prefs_save,
             system_commands::migration_export_to_file,
             system_commands::migration_import_from_file,
-            system_commands::system_factory_reset,
             system_commands::system_get_app_meta,
             system_commands::system_check_version,
             system_commands::system_parse_deep_link,
-            system_commands::system_register_url_scheme,
             system_commands::system_take_pending_deep_link,
         ])
         .build(tauri::generate_context!())

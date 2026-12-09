@@ -25,7 +25,6 @@ import type {
   DanmakuMatchItem,
   DanmakuMemoryRecord,
   DanmakuSettings,
-  DatabaseInfo,
   DeepLinkAction,
   DoubanCommentsResponse,
   DoubanDetail,
@@ -264,12 +263,11 @@ export function buildSmartPosterUrl(
 }
 
 export const api = {
-  // Settings & Database info
+  // Settings
   getSettings: () => invoke<AppSettings>('get_settings'),
   saveSettings: (settings: AppSettings) => invoke<AppSettings>('save_settings', { settings }),
   setWebviewBackground: (r: number, g: number, b: number) =>
     invoke<void>('set_webview_background', { r, g, b }),
-  getDbInfo: () => invoke<DatabaseInfo>('get_db_info'),
 
   // Quark Netdisk
   quarkValidateCookie: (cookie: string) => invoke<string>('quark_validate_cookie', { cookie }),
@@ -843,20 +841,15 @@ export const api = {
   notificationSendTest: () => invoke<NotificationRecord>('notification_send_test'),
 
   localPrefsLoad: () => invoke<Record<string, string>>('local_prefs_load'),
-  localPrefsSave: (data: Record<string, string>) => invoke<number>('local_prefs_save', { data }),
 
   migrationExportToFile: (filePath: string, localPrefs?: Record<string, string>) =>
     invoke<number>('migration_export_to_file', { filePath, localPrefs }),
   migrationImportFromFile: (filePath: string, conflictStrategy: 'merge' | 'overwrite' | 'skip' = 'merge') =>
     invoke<MigrationImportResult>('migration_import_from_file', { filePath, conflictStrategy }),
-  systemFactoryReset: (keepDownloads = true) =>
-    invoke<void>('system_factory_reset', { keepDownloads }),
 
   systemGetAppMeta: () => invoke<AppMetaInfo>('system_get_app_meta'),
-  systemCheckVersion: (overrideRepoUrl?: string) =>
-    invoke<VersionCheckResult>('system_check_version', { overrideRepoUrl }),
+  systemCheckVersion: () => invoke<VersionCheckResult>('system_check_version'),
   systemParseDeepLink: (rawUrl: string) =>
     invoke<DeepLinkAction | null>('system_parse_deep_link', { rawUrl }),
-  systemRegisterUrlScheme: () => invoke<string>('system_register_url_scheme'),
   systemTakePendingDeepLink: () => invoke<DeepLinkAction | null>('system_take_pending_deep_link'),
 };
