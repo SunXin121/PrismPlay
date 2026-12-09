@@ -1,4 +1,6 @@
 use crate::error::{AppError, AppResult};
+use crate::http_client::BoundedProxyClientCache;
+use crate::media_util::https_url;
 use crate::models::{
     BannerSlide, DoubanComment, DoubanCommentsResponse, DoubanDetail, DoubanItem,
     DoubanListResponse, DoubanPerson, DoubanRecommendationItem, DoubanSearchItem, DoubanSettings,
@@ -8,7 +10,7 @@ use futures_util::{stream, StreamExt};
 use parking_lot::RwLock;
 use regex::Regex;
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, ACCEPT_LANGUAGE, COOKIE, ORIGIN, REFERER, USER_AGENT};
-use reqwest::{redirect, Client};
+use reqwest::Client;
 use scraper::{Html, Selector};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -120,9 +122,7 @@ pub fn rewrite_douban_url(target: &str, strategy: &DoubanProxyStrategy) -> Strin
             let p = strategy.proxy_url.trim();
             if p.contains("{url}") {
                 p.replace("{url}", &urlencoding_encode(target))
-            } else if p.ends_with('=') || p.ends_with('/') && p.contains('?') {
-                format!("{p}{}", urlencoding_encode(target))
-            } else if p.ends_with('/') {
+            } else if p.ends_with('=') || p.ends_with('/') {
                 format!("{p}{}", urlencoding_encode(target))
             } else if let (Ok(mut u), Ok(base)) = (url::Url::parse(target), url::Url::parse(p)) {
                 let _ = u.set_scheme(base.scheme());
@@ -160,8 +160,7 @@ fn extract_year_from_text(s: &str) -> String {
 }
 
 pub struct DoubanService {
-    default_client: Client,
-    proxy_clients: RwLock<HashMap<String, Client>>,
+    clients: BoundedProxyClientCache,
     rate_gate: Arc<AsyncMutex<Option<Instant>>>,
     list_cache: RwLock<HashMap<String, CacheEntry<DoubanListResponse>>>,
     detail_cache: RwLock<HashMap<String, CacheEntry<DoubanDetail>>>,
@@ -174,17 +173,14 @@ pub struct DoubanService {
 
 impl DoubanService {
     pub fn new() -> AppResult<Self> {
-        // Use manual redirect checking (limited policy) so we can detect sec.douban.com verification redirects cleanly
-        let default_client = Client::builder()
-            .pool_max_idle_per_host(4)
-            .pool_idle_timeout(Duration::from_secs(25))
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(16))
-            .redirect(redirect::Policy::none())
-            .build()?;
+        // Use manual redirect checking (`Some(0)`) so we can detect sec.douban.com verification redirects cleanly
+        let clients = BoundedProxyClientCache::new(
+            Duration::from_secs(10),
+            Duration::from_secs(18),
+            Some(0),
+        )?;
         Ok(Self {
-            default_client,
-            proxy_clients: RwLock::new(HashMap::new()),
+            clients,
             rate_gate: Arc::new(AsyncMutex::new(None)),
             list_cache: RwLock::new(HashMap::new()),
             detail_cache: RwLock::new(HashMap::new()),
@@ -197,6 +193,7 @@ impl DoubanService {
     }
 
     pub fn clear_cache(&self) {
+        self.clients.clear();
         self.list_cache.write().clear();
         self.detail_cache.write().clear();
         self.search_cache.write().clear();
@@ -232,24 +229,11 @@ impl DoubanService {
 
     fn client_for(&self, strategy: &DoubanProxyStrategy) -> AppResult<Client> {
         if !strategy.is_transport_proxy() {
-            return Ok(self.default_client.clone());
+            return self.clients.client_for("");
         }
-        let key = strategy.proxy_url.as_str();
-        if let Some(c) = self.proxy_clients.read().get(key) {
-            return Ok(c.clone());
-        }
-        let proxy = reqwest::Proxy::all(key)
-            .map_err(|e| AppError::msg(format!("豆瓣代理地址无效: {e}")))?;
-        let client = Client::builder()
-            .proxy(proxy)
-            .connect_timeout(Duration::from_secs(12))
-            .timeout(Duration::from_secs(22))
-            .redirect(redirect::Policy::none())
-            .build()?;
-        self.proxy_clients
-            .write()
-            .insert(key.to_string(), client.clone());
-        Ok(client)
+        self.clients
+            .client_for(&strategy.proxy_url)
+            .map_err(|e| AppError::msg(format!("豆瓣代理地址无效: {e}")))
     }
 
     async fn throttle(&self, min_interval_ms: u64) {
@@ -1047,7 +1031,8 @@ impl DoubanService {
             "page_context": null,
         });
         let resp = self
-            .default_client
+            .clients
+            .client_for("")?
             .post(TX_BANNER_API)
             .header(USER_AGENT, DOUBAN_UA)
             .header(REFERER, "https://v.qq.com/")
@@ -1076,15 +1061,6 @@ impl DoubanService {
 }
 
 // ─── Parsers ─────────────────────────────────────────────────────────────────
-
-fn https_url(raw: &str) -> String {
-    let t = raw.trim();
-    if let Some(rest) = t.strip_prefix("http://") {
-        format!("https://{rest}")
-    } else {
-        t.to_string()
-    }
-}
 
 fn extract_subtitle_tags(subtitle: &str) -> Vec<String> {
     let parts: Vec<&str> = subtitle

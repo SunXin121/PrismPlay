@@ -1,17 +1,22 @@
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
-use crate::filename::{is_subtitle_file, is_video_file, parse_video_filename};
+use crate::filename::{
+    is_subtitle_file, is_video_file, match_subtitle_to_video, parse_video_filename,
+    VideoMatchCandidate,
+};
+use crate::media_util::{
+    aes_128_cbc_decrypt, aes_128_cbc_encrypt, decode_base58_json, encode_base58_json, md5_hex,
+    parse_json_bigint_safe, sha1_hex, sha256_hex,
+};
 use crate::models::{
     AppSettings, DetectedNetdiskLink, MediaEpisodeItem, MediaHttpHeaders, MediaPlayLine,
     MediaSubtitleItem, NetdiskPlayUrlResult, NetdiskQualityItem, NetdiskSavedFileRecord,
     NetdiskSettings, UnifiedPlaySession,
 };
 use crate::quark::QuarkService;
-use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
 use base64::Engine;
 use chrono::Utc;
 use futures_util::future::BoxFuture;
-use md5::Md5;
 use num_bigint::BigUint;
 use parking_lot::Mutex;
 use rand::RngCore;
@@ -22,15 +27,10 @@ use rsa::pkcs8::DecodePublicKey;
 use rsa::{Pkcs1v15Encrypt, RsaPublicKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha1::Sha1;
-use sha2::{Digest as Sha2Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tracing::{info, warn};
-
-type Aes128CbcEnc = cbc::Encryptor<aes::Aes128>;
-type Aes128CbcDec = cbc::Decryptor<aes::Aes128>;
 
 pub const ALL_NETDISK_PROVIDERS: &[&str] = &[
     "quark", "uc", "baidu", "tianyi", "pan123", "cmcc", "pan115",
@@ -85,15 +85,14 @@ pub fn encode_netdisk_session_id(provider: &str, share_url: &str, passcode: &str
         k: passcode.to_string(),
         t: title.chars().take(60).collect(),
     };
-    let json = serde_json::to_vec(&payload).unwrap_or_default();
-    format!("nd_{}_{}", provider, bs58::encode(json).into_string())
+    let encoded = encode_base58_json(&payload).unwrap_or_default();
+    format!("nd_{provider}_{encoded}")
 }
 
 pub fn decode_netdisk_session_id(session_id: &str) -> Option<NetdiskSessionToken> {
     let rest = session_id.strip_prefix("nd_")?;
     let (_, encoded) = rest.split_once('_')?;
-    let bytes = bs58::decode(encoded).into_vec().ok()?;
-    serde_json::from_slice(&bytes).ok()
+    decode_base58_json(encoded).ok()
 }
 
 /// Auto-detect any of the 7 playable netdisk share URLs + passcode from pasted share text (T4.8).
@@ -305,16 +304,28 @@ fn sort_episodes_with_meta(mut pairs: Vec<(MediaEpisodeItem, Value)>) -> (Vec<Me
     pairs.into_iter().unzip()
 }
 
-fn make_unified_session(
-    provider: &str,
+struct NetdiskSessionInit<'a> {
+    provider: &'a str,
     session_id: String,
-    share_url: &str,
-    passcode: &str,
+    share_url: &'a str,
+    passcode: &'a str,
     share_id: String,
     title: String,
     episodes: Vec<MediaEpisodeItem>,
     subtitles: Vec<MediaSubtitleItem>,
-) -> UnifiedPlaySession {
+}
+
+fn make_unified_session(init: NetdiskSessionInit<'_>) -> UnifiedPlaySession {
+    let NetdiskSessionInit {
+        provider,
+        session_id,
+        share_url,
+        passcode,
+        share_id,
+        title,
+        episodes,
+        subtitles,
+    } = init;
     UnifiedPlaySession {
         id: session_id,
         source_kind: format!("netdisk:{provider}"),
@@ -787,7 +798,7 @@ impl NetDiskManager {
         // Iterative DFS to list share videos & subtitles
         let mut stack = vec![("0".to_string(), String::new())];
         let mut pairs: Vec<(MediaEpisodeItem, Value)> = Vec::new();
-        let mut subs: Vec<MediaSubtitleItem> = Vec::new();
+        let mut subs: Vec<(String, MediaSubtitleItem)> = Vec::new();
         let mut visited = 0usize;
 
         while let Some((pdir, folder)) = stack.pop() {
@@ -844,17 +855,20 @@ impl NetDiskManager {
                         let fmt = name
                             .rsplit_once('.')
                             .map(|(_, e)| e.to_ascii_lowercase());
-                        subs.push(MediaSubtitleItem {
-                            id: fid.clone(),
-                            name,
-                            url_or_path: String::new(),
-                            is_local: false,
-                            lang: None,
-                            format: fmt,
-                            size: Some(size),
-                            matched_episode_id: None,
-                            share_fid: Some(fid),
-                        });
+                        subs.push((
+                            pdir.clone(),
+                            MediaSubtitleItem {
+                                id: fid.clone(),
+                                name,
+                                url_or_path: String::new(),
+                                is_local: false,
+                                lang: None,
+                                format: fmt,
+                                size: Some(size),
+                                matched_episode_id: None,
+                                share_fid: Some(fid),
+                            },
+                        ));
                     }
                 }
                 if list.len() < 100 || page >= 20 {
@@ -868,17 +882,37 @@ impl NetDiskManager {
             return Err(AppError::msg("UC 网盘分享中没有可播放的视频文件"));
         }
         let (episodes, items) = sort_episodes_with_meta(pairs);
+        let candidates: Vec<VideoMatchCandidate> = episodes
+            .iter()
+            .zip(items.iter())
+            .map(|(ep, meta)| VideoMatchCandidate {
+                fid: ep.id.clone(),
+                name: ep.name.clone(),
+                pdir: meta["pdirFid"].as_str().unwrap_or("").to_string(),
+                season: ep.season,
+                episode: ep.episode,
+            })
+            .collect();
+        let matched_subs: Vec<MediaSubtitleItem> = subs
+            .into_iter()
+            .map(|(sub_pdir, mut item)| {
+                item.matched_episode_id =
+                    match_subtitle_to_video(&item.name, &sub_pdir, &candidates)
+                        .map(ToString::to_string);
+                item
+            })
+            .collect();
         let session_id = encode_netdisk_session_id("uc", share_url, passcode, &share_title);
-        let unified = make_unified_session(
-            "uc",
+        let unified = make_unified_session(NetdiskSessionInit {
+            provider: "uc",
             session_id,
             share_url,
             passcode,
-            pwd_id.clone(),
-            share_title.clone(),
+            share_id: pwd_id.clone(),
+            title: share_title.clone(),
             episodes,
-            subs,
-        );
+            subtitles: matched_subs,
+        });
         Ok(CachedNetdiskSession {
             provider: "uc".into(),
             share_url: share_url.to_string(),
@@ -1161,7 +1195,7 @@ impl NetDiskManager {
             }
         }
 
-        qualities.sort_by(|a, b| b.0.priority.cmp(&a.0.priority));
+        qualities.sort_by_key(|a| std::cmp::Reverse(a.0.priority));
         let (picked, needs_headers) = quality
             .and_then(|q| qualities.iter().find(|(it, _)| it.name == q))
             .or_else(|| qualities.first())
@@ -1369,16 +1403,16 @@ impl NetDiskManager {
                 }
             });
         let session_id = encode_netdisk_session_id("baidu", share_url, &pwd, &title);
-        let unified = make_unified_session(
-            "baidu",
+        let unified = make_unified_session(NetdiskSessionInit {
+            provider: "baidu",
             session_id,
             share_url,
-            &pwd,
-            share_id.clone(),
+            passcode: &pwd,
+            share_id: share_id.clone(),
             title,
             episodes,
-            Vec::new(),
-        );
+            subtitles: Vec::new(),
+        });
         Ok(CachedNetdiskSession {
             provider: "baidu".into(),
             share_url: share_url.to_string(),
@@ -1746,16 +1780,16 @@ impl NetDiskManager {
             })
             .unwrap_or_else(|| format!("天翼分享 {share_code}"));
         let session_id = encode_netdisk_session_id("tianyi", share_url, &access_code, &title);
-        let unified = make_unified_session(
-            "tianyi",
+        let unified = make_unified_session(NetdiskSessionInit {
+            provider: "tianyi",
             session_id,
             share_url,
-            &access_code,
-            share_id.clone(),
+            passcode: &access_code,
+            share_id: share_id.clone(),
             title,
             episodes,
-            Vec::new(),
-        );
+            subtitles: Vec::new(),
+        });
         Ok(CachedNetdiskSession {
             provider: "tianyi".into(),
             share_url: share_url.to_string(),
@@ -1996,16 +2030,16 @@ impl NetDiskManager {
             .or_else(|| (!first_name.is_empty()).then_some(first_name))
             .unwrap_or_else(|| format!("123 分享 {share_key}"));
         let session_id = encode_netdisk_session_id("pan123", share_url, &share_pwd, &title);
-        let unified = make_unified_session(
-            "pan123",
+        let unified = make_unified_session(NetdiskSessionInit {
+            provider: "pan123",
             session_id,
             share_url,
-            &share_pwd,
-            share_key,
+            passcode: &share_pwd,
+            share_id: share_key,
             title,
             episodes,
-            Vec::new(),
-        );
+            subtitles: Vec::new(),
+        });
         Ok(CachedNetdiskSession {
             provider: "pan123".into(),
             share_url: share_url.to_string(),
@@ -2094,7 +2128,7 @@ impl NetDiskManager {
                     }
                 }
             }
-            qualities.sort_by(|a, b| b.priority.cmp(&a.priority));
+            qualities.sort_by_key(|a| std::cmp::Reverse(a.priority));
             if let Some(picked) = quality
                 .and_then(|q| qualities.iter().find(|it| it.name == q))
                 .or_else(|| qualities.first())
@@ -2259,16 +2293,16 @@ impl NetDiskManager {
                 }
             });
         let session_id = encode_netdisk_session_id("cmcc", share_url, passcode, &title);
-        let unified = make_unified_session(
-            "cmcc",
+        let unified = make_unified_session(NetdiskSessionInit {
+            provider: "cmcc",
             session_id,
             share_url,
             passcode,
-            link_id,
+            share_id: link_id,
             title,
             episodes,
-            Vec::new(),
-        );
+            subtitles: Vec::new(),
+        });
         Ok(CachedNetdiskSession {
             provider: "cmcc".into(),
             share_url: share_url.to_string(),
@@ -2483,16 +2517,16 @@ impl NetDiskManager {
                 }
             });
         let session_id = encode_netdisk_session_id("pan115", share_url, &receive_code, &title);
-        let unified = make_unified_session(
-            "pan115",
+        let unified = make_unified_session(NetdiskSessionInit {
+            provider: "pan115",
             session_id,
             share_url,
-            &receive_code,
-            share_code,
+            passcode: &receive_code,
+            share_id: share_code,
             title,
             episodes,
-            Vec::new(),
-        );
+            subtitles: Vec::new(),
+        });
         Ok(CachedNetdiskSession {
             provider: "pan115".into(),
             share_url: share_url.to_string(),
@@ -2724,8 +2758,7 @@ pub fn cmcc_aes_encrypt(plain: &str) -> AppResult<String> {
     const KEY: &[u8; 16] = b"PVGDwmcvfs1uV3d1";
     let mut iv = [0u8; 16];
     rand::thread_rng().fill_bytes(&mut iv);
-    let cipher = Aes128CbcEnc::new(KEY.into(), (&iv).into());
-    let encrypted = cipher.encrypt_padded_vec_mut::<Pkcs7>(plain.as_bytes());
+    let encrypted = aes_128_cbc_encrypt(plain.as_bytes(), KEY, &iv);
     let mut combined = Vec::with_capacity(16 + encrypted.len());
     combined.extend_from_slice(&iv);
     combined.extend_from_slice(&encrypted);
@@ -2746,10 +2779,10 @@ pub fn cmcc_aes_decrypt(b64: &str) -> AppResult<String> {
     if payload.len() < 32 {
         return Err(AppError::msg("移动云盘密文长度不足"));
     }
-    let iv: [u8; 16] = payload[..16].try_into().unwrap();
-    let cipher = Aes128CbcDec::new(KEY.into(), (&iv).into());
-    let plain = cipher
-        .decrypt_padded_vec_mut::<Pkcs7>(&payload[16..])
+    let iv: [u8; 16] = payload[..16]
+        .try_into()
+        .map_err(|_| AppError::msg("移动云盘 IV 长度异常"))?;
+    let plain = aes_128_cbc_decrypt(&payload[16..], KEY, &iv)
         .map_err(|_| AppError::msg("移动云盘 AES 解密失败"))?;
     String::from_utf8(plain).map_err(|_| AppError::msg("移动云盘明文 UTF-8 无效"))
 }
@@ -2808,8 +2841,16 @@ fn pan115_gen_key(rand_key: &[u8], sk_len: usize) -> Vec<u8> {
     out
 }
 
+fn pan115_modulus() -> &'static BigUint {
+    static MOD: OnceLock<BigUint> = OnceLock::new();
+    MOD.get_or_init(|| {
+        BigUint::parse_bytes(PAN115_RSA_MOD_HEX.as_bytes(), 16)
+            .expect("PAN115_RSA_MOD_HEX is valid hex")
+    })
+}
+
 pub fn pan115_encrypt(input: &str) -> String {
-    let modulus = BigUint::parse_bytes(PAN115_RSA_MOD_HEX.as_bytes(), 16).unwrap();
+    let modulus = pan115_modulus();
     let exp = BigUint::from(0x10001u32);
     let mut tmp = pan115_xor(input.as_bytes(), &[0x8d, 0xa5, 0xa5, 0x8d]);
     tmp.reverse();
@@ -2820,7 +2861,7 @@ pub fn pan115_encrypt(input: &str) -> String {
     let mut xor_text = vec![0u8; 16 + body.len()];
     xor_text[16..].copy_from_slice(&body);
 
-    let mut cipher_data = Vec::with_capacity(((xor_text.len() + 116) / 117) * 128);
+    let mut cipher_data = Vec::with_capacity(xor_text.len().div_ceil(117) * 128);
     for chunk in xor_text.chunks(117) {
         let mut block = [0u8; 128];
         for b in &mut block[1..(127 - chunk.len())] {
@@ -2828,9 +2869,9 @@ pub fn pan115_encrypt(input: &str) -> String {
         }
         block[(128 - chunk.len())..].copy_from_slice(chunk);
         let m = BigUint::from_bytes_be(&block);
-        let c = m.modpow(&exp, &modulus).to_bytes_be();
+        let c = m.modpow(&exp, modulus).to_bytes_be();
         if c.len() < 128 {
-            cipher_data.extend(std::iter::repeat(0u8).take(128 - c.len()));
+            cipher_data.extend(std::iter::repeat_n(0u8, 128 - c.len()));
             cipher_data.extend_from_slice(&c);
         } else {
             cipher_data.extend_from_slice(&c[c.len() - 128..]);
@@ -2840,7 +2881,7 @@ pub fn pan115_encrypt(input: &str) -> String {
 }
 
 pub fn pan115_decrypt(cipher_b64: &str) -> AppResult<String> {
-    let modulus = BigUint::parse_bytes(PAN115_RSA_MOD_HEX.as_bytes(), 16).unwrap();
+    let modulus = pan115_modulus();
     let exp = BigUint::from(0x10001u32);
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(cipher_b64.trim().as_bytes())
@@ -2848,7 +2889,7 @@ pub fn pan115_decrypt(cipher_b64: &str) -> AppResult<String> {
     let mut plain = Vec::new();
     for chunk in bytes.chunks(128) {
         let c = BigUint::from_bytes_be(chunk);
-        let p = c.modpow(&exp, &modulus).to_bytes_be();
+        let p = c.modpow(&exp, modulus).to_bytes_be();
         if let Some(pos) = p.iter().position(|&b| b == 0) {
             plain.extend_from_slice(&p[pos + 1..]);
         }
@@ -2863,39 +2904,12 @@ pub fn pan115_decrypt(cipher_b64: &str) -> AppResult<String> {
     String::from_utf8(out).map_err(|_| AppError::msg("115 解密明文非有效 UTF-8"))
 }
 
-fn md5_hex(data: &[u8]) -> String {
-    use md5::Digest;
-    let mut h = Md5::new();
-    h.update(data);
-    hex::encode(h.finalize())
-}
-
-fn sha1_hex(data: &[u8]) -> String {
-    use sha1::Digest;
-    let mut h = Sha1::new();
-    h.update(data);
-    hex::encode(h.finalize())
-}
-
-fn sha256_hex(data: &[u8]) -> String {
-    let mut h = Sha256::new();
-    h.update(data);
-    hex::encode(h.finalize())
-}
-
 fn value_to_id(v: Option<&Value>) -> String {
     match v {
         Some(Value::String(s)) => s.trim().to_string(),
         Some(Value::Number(n)) => n.to_string(),
         _ => String::new(),
     }
-}
-
-fn parse_json_bigint_safe(text: &str) -> AppResult<Value> {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r"(:\s*)(-?\d{15,})(\s*[,}])").unwrap());
-    let norm = re.replace_all(text, r#"$1"$2"$3"#);
-    serde_json::from_str(&norm).map_err(|e| AppError::msg(format!("JSON 解析失败: {e}")))
 }
 
 fn merge_cookie_field(cookie: &str, key: &str, value: &str) -> String {

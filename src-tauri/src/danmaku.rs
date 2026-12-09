@@ -47,9 +47,10 @@ impl DanmakuService {
             base
         };
         let token = cfg.api_token.trim();
-        if token.is_empty() || token == BUILTIN_DANMAKU_API_TOKEN {
-            base.to_string()
-        } else if base.ends_with(&format!("/{token}")) {
+        if token.is_empty()
+            || token == BUILTIN_DANMAKU_API_TOKEN
+            || base.ends_with(&format!("/{token}"))
+        {
             base.to_string()
         } else {
             format!("{base}/{token}")
@@ -709,7 +710,7 @@ pub fn compile_danmaku_to_ass(
             match c.mode {
                 4 if cfg.block_bottom => return false,
                 5 if cfg.block_top => return false,
-                1 | 2 | 3 if cfg.block_scroll => return false,
+                1..=3 if cfg.block_scroll => return false,
                 _ => {}
             }
             if cfg.block_color && c.color_rgb != 0xFFFFFF {

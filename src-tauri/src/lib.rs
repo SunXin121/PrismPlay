@@ -12,8 +12,11 @@ pub mod duanju;
 pub mod embedded_mpv;
 pub mod error;
 pub mod filename;
+pub mod http_client;
 pub mod iptv;
 pub mod live_commands;
+pub mod m3u8;
+pub mod media_util;
 pub mod migration;
 pub mod models;
 pub mod mpv;
@@ -164,7 +167,7 @@ fn ensure_loopback_no_proxy() {
         upper
             .as_deref()
             .into_iter()
-            .chain(lower.as_deref().into_iter()),
+            .chain(lower.as_deref()),
     );
 
     if upper.as_deref() != Some(merged.as_str()) {
@@ -300,24 +303,27 @@ pub fn run() {
             let scheduler = TaskScheduler::new(db.clone(), Some(sched_emitter));
             register_builtin_tasks(
                 &scheduler,
-                db.clone(),
-                quark.clone(),
-                cms.clone(),
-                Some(scripts.clone()),
-                Some(tvbox.clone()),
-                Some(iptv.clone()),
-                Some(notifications.clone()),
+                scheduler::BuiltinTaskDeps {
+                    db: db.clone(),
+                    quark: quark.clone(),
+                    cms: cms.clone(),
+                    scripts: Some(scripts.clone()),
+                    tvbox: Some(tvbox.clone()),
+                    iptv: Some(iptv.clone()),
+                    notifications: Some(notifications.clone()),
+                },
             );
             tauri::async_runtime::block_on(async {
-                let _ = scheduler.start();
+                std::mem::drop(scheduler.start());
             });
 
             // Broadcast live proxy throughput stats only when metrics actually change (zero idle wakeups)
+            type ProxyStatsSignature = (u64, u64, usize, usize, u64, u64, usize, u64);
             let stats_proxy = proxy.clone();
             let stats_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let mut ticker = tokio::time::interval(Duration::from_secs(1));
-                let mut last_sig: Option<(u64, u64, usize, usize, u64, u64, usize, u64)> = None;
+                let mut last_sig: Option<ProxyStatsSignature> = None;
                 loop {
                     ticker.tick().await;
                     let s = stats_proxy.stats();

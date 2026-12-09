@@ -205,14 +205,16 @@ pub struct MpvController {
 
 impl MpvController {
     pub fn new(app: AppHandle) -> Self {
-        let mut init = MpvState::default();
-        init.volume = 100.0;
-        init.speed = 1.0;
-        init.danmaku_visible = true;
-        init.active_shader_preset = "off".to_string();
-        init.active_shader_scale = 2.0;
-        init.sub_scale = 1.0;
-        init.sub_pos = 100.0;
+        let init = MpvState {
+            volume: 100.0,
+            speed: 1.0,
+            danmaku_visible: true,
+            active_shader_preset: "off".to_string(),
+            active_shader_scale: 2.0,
+            sub_scale: 1.0,
+            sub_pos: 100.0,
+            ..MpvState::default()
+        };
         Self {
             app,
             state: Arc::new(RwLock::new(init)),
@@ -1123,21 +1125,19 @@ async fn run_ipc_loop<R, W>(
                 }
                 emit_now = true;
             }
-            "end-file" => {
-                if v.get("reason").and_then(Value::as_str) == Some("error") {
-                    let detail = v
-                        .get("file_error")
-                        .and_then(Value::as_str)
-                        .unwrap_or("loading failed");
-                    let extra = last_mpv_error.take().map(|(_, msg)| msg);
-                    let full_err = match extra {
-                        Some(msg) if !msg.is_empty() => format!("加载视频流失败: {detail}（{msg}）"),
-                        _ => format!("加载视频流失败: {detail}"),
-                    };
-                    warn!("[embedded-mpv] end-file error: {full_err}");
-                    state.write().last_error = Some(full_err);
-                    emit_now = true;
-                }
+            "end-file" if v.get("reason").and_then(Value::as_str) == Some("error") => {
+                let detail = v
+                    .get("file_error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("loading failed");
+                let extra = last_mpv_error.take().map(|(_, msg)| msg);
+                let full_err = match extra {
+                    Some(msg) if !msg.is_empty() => format!("加载视频流失败: {detail}（{msg}）"),
+                    _ => format!("加载视频流失败: {detail}"),
+                };
+                warn!("[embedded-mpv] end-file error: {full_err}");
+                state.write().last_error = Some(full_err);
+                emit_now = true;
             }
             _ => {}
         }

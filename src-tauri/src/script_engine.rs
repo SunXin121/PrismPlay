@@ -1,9 +1,11 @@
 use crate::error::{AppError, AppResult};
 use crate::filename::parse_video_filename;
+use crate::http_client::{is_forbidden_override_header, ssrf_redirect_policy, DEFAULT_BROWSER_UA};
 use crate::models::{
     CmsPagedResult, CmsVideoItem, MediaEpisodeItem, MediaPlayLine, ScriptResolvedPlayUrl,
     ScriptSourceDescriptor, SourceScriptRecord, SourceScriptTestResult, UnifiedPlaySession,
 };
+use crate::ssrf::{parse_proxy_url, sanitize_header_value};
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine;
 use parking_lot::Mutex;
@@ -11,7 +13,9 @@ use reqwest::Client;
 use rquickjs::{CatchResultExt, CaughtError, Context, Function, Promise, Runtime, Value as JsValue};
 use scraper::{ElementRef, Html, Node, Selector};
 use serde_json::{json, Value as JsonValue};
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -22,7 +26,7 @@ const MAX_SCRIPT_MEMORY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_SCRIPT_STACK_BYTES: usize = 2 * 1024 * 1024;
 const MAX_LOG_LINES: usize = 200;
 const MAX_FETCH_RESPONSE_BYTES: usize = 10 * 1024 * 1024;
-const DEFAULT_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36";
+const DEFAULT_UA: &str = DEFAULT_BROWSER_UA;
 
 pub const VALID_SCRIPT_HOOKS: &[&str] = &[
     "getSources",
@@ -932,19 +936,31 @@ const SCRIPT_BOOTSTRAP_JS: &str = r#"
 
 pub struct ScriptEngineService {
     http: Client,
+    allow_private_fetch: bool,
     cache: Arc<Mutex<RuntimeCache>>,
 }
 
 impl ScriptEngineService {
     pub fn new() -> AppResult<Self> {
+        Self::build(false)
+    }
+
+    #[cfg(test)]
+    fn new_allowing_private_for_test() -> AppResult<Self> {
+        Self::build(true)
+    }
+
+    fn build(allow_private_fetch: bool) -> AppResult<Self> {
         let http = Client::builder()
             .user_agent(DEFAULT_UA)
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(Duration::from_secs(20))
             .pool_max_idle_per_host(12)
+            .redirect(ssrf_redirect_policy(allow_private_fetch, 6))
             .build()?;
         Ok(Self {
             http,
+            allow_private_fetch,
             cache: Arc::new(Mutex::new(RuntimeCache::default())),
         })
     }
@@ -997,6 +1013,7 @@ impl ScriptEngineService {
         }
 
         let http = self.http.clone();
+        let allow_private_fetch = self.allow_private_fetch;
         let cache = self.cache.clone();
         let handle = tokio::runtime::Handle::current();
         let script_owned = script.clone();
@@ -1010,6 +1027,7 @@ impl ScriptEngineService {
                 payload,
                 config_map,
                 http,
+                allow_private_fetch,
                 cache,
                 handle,
                 budget_ms,
@@ -1297,6 +1315,8 @@ fn format_caught_error<'js>(
     }
 }
 
+type ScriptExecOutcome = Result<(Option<JsonValue>, Option<JsonValue>), (String, Option<String>)>;
+
 #[allow(clippy::too_many_arguments)]
 fn execute_hook_sync(
     script: &SourceScriptRecord,
@@ -1304,6 +1324,7 @@ fn execute_hook_sync(
     payload: JsonValue,
     config_map: HashMap<String, String>,
     http: Client,
+    allow_private_fetch: bool,
     cache: Arc<Mutex<RuntimeCache>>,
     tokio_handle: tokio::runtime::Handle,
     timeout_ms: u64,
@@ -1312,7 +1333,7 @@ fn execute_hook_sync(
     let deadline = started + Duration::from_millis(timeout_ms);
     let timed_out = Arc::new(AtomicBool::new(false));
     let logs: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let arena = Arc::new(Mutex::new(HtmlArena::default()));
+    let arena = Rc::new(RefCell::new(HtmlArena::default()));
 
     let rt = match Runtime::new() {
         Ok(r) => r,
@@ -1350,7 +1371,7 @@ fn execute_hook_sync(
     };
 
     let cache_prefix = format!("source-script-cache:{}:", script.id);
-    let exec_res: Result<(Option<JsonValue>, Option<JsonValue>), (String, Option<String>)> =
+    let exec_res: ScriptExecOutcome =
         context.with(|ctx| {
             let globals = ctx.globals();
 
@@ -1577,7 +1598,7 @@ fn execute_hook_sync(
             // HTML DOM arena (cheerio backend)
             let arena_ref = arena.clone();
             let html_fn = Function::new(ctx.clone(), move |req_json: String| {
-                arena_ref.lock().dispatch(&req_json)
+                arena_ref.borrow_mut().dispatch(&req_json)
             })
             .catch(&ctx)
             .map_err(|e| format_caught_error(e, false, timeout_ms))?;
@@ -1586,7 +1607,7 @@ fn execute_hook_sync(
                 .catch(&ctx)
                 .map_err(|e| format_caught_error(e, false, timeout_ms))?;
 
-            // HTTP fetch bridge (runs on Tokio runtime with remaining deadline budget)
+            // HTTP fetch bridge (runs on Tokio runtime with remaining deadline budget + SSRF guard)
             let http_ref = http.clone();
             let handle_ref = tokio_handle.clone();
             let to_fetch = timed_out.clone();
@@ -1601,13 +1622,10 @@ fn execute_hook_sync(
                     Err(e) => return json!({ "error": format!("fetch 参数错误: {e}") }).to_string(),
                 };
                 let raw_url = opts.get("url").and_then(JsonValue::as_str).unwrap_or("").trim();
-                let mut url = match Url::parse(raw_url) {
+                let mut url = match parse_proxy_url(raw_url, allow_private_fetch) {
                     Ok(u) => u,
-                    Err(e) => return json!({ "error": format!("无效请求 URL: {e}") }).to_string(),
+                    Err(e) => return json!({ "error": e.to_string() }).to_string(),
                 };
-                if !matches!(url.scheme(), "http" | "https") {
-                    return json!({ "error": format!("不支持的协议: {}:", url.scheme()) }).to_string();
-                }
                 if let Some(qobj) = opts.get("query").and_then(JsonValue::as_object) {
                     let mut pairs: Vec<(String, String)> = url
                         .query_pairs()
@@ -1652,11 +1670,15 @@ fn execute_hook_sync(
                 let mut has_content_type = false;
                 if let Some(hobj) = opts.get("headers").and_then(JsonValue::as_object) {
                     for (k, v) in hobj {
-                        if let Some(vs) = v.as_str() {
-                            if k.eq_ignore_ascii_case("content-type") {
+                        let lower = k.trim().to_ascii_lowercase();
+                        if is_forbidden_override_header(&lower) {
+                            continue;
+                        }
+                        if let Some(clean_val) = v.as_str().and_then(sanitize_header_value) {
+                            if lower == "content-type" {
                                 has_content_type = true;
                             }
-                            rb = rb.header(k.as_str(), vs);
+                            rb = rb.header(k.trim(), clean_val);
                         }
                     }
                 }
@@ -2326,7 +2348,7 @@ mod tests {
         "#;
 
         let script = make_script(code, &format!(r#"{{"baseUrl":"http://{addr}"}}"#));
-        let engine = ScriptEngineService::new().unwrap();
+        let engine = ScriptEngineService::new_allowing_private_for_test().unwrap();
 
         let hooks = engine.detect_hooks(&script.code);
         assert_eq!(hooks.len(), 5);
@@ -2402,5 +2424,25 @@ mod tests {
         let sources = engine.get_sources(&script).await.unwrap();
         assert_eq!(sources.len(), 2);
         assert_eq!(sources[0].id, "main");
+    }
+
+    #[tokio::test]
+    async fn blocks_ssrf_to_loopback_and_link_local_in_production_sandbox() {
+        let code = r#"
+        return {
+          async search(ctx) {
+            await ctx.request.get('http://127.0.0.1:8080/secret');
+            return { list: [] };
+          }
+        };
+        "#;
+        let script = make_script(code, "{}");
+        let engine = ScriptEngineService::new().unwrap();
+        let res = engine.search(&script, "test", 1, None).await;
+        assert!(res.is_err());
+        assert!(
+            res.unwrap_err().to_string().contains("禁止代理访问内网或本地"),
+            "expected SSRF guard rejection"
+        );
     }
 }

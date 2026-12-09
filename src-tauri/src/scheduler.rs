@@ -20,7 +20,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 
 const LOG_CAPACITY: usize = 200;
 const KV_PREFIX: &str = "scheduler:task:";
@@ -388,7 +388,7 @@ impl TaskScheduler {
             let sched = self.clone();
             tokio::spawn(async move {
                 if let Err(e) = sched.execute_task(&id, TaskTrigger::Auto, false).await {
-                    debug!("[scheduler] auto task {id} failed: {e}");
+                    warn!("[scheduler] auto task {id} failed: {e}");
                 }
             });
         }
@@ -618,17 +618,27 @@ impl TaskScheduler {
     }
 }
 
+pub struct BuiltinTaskDeps {
+    pub db: Arc<Database>,
+    pub quark: Arc<QuarkService>,
+    pub cms: Arc<CmsService>,
+    pub scripts: Option<Arc<ScriptEngineService>>,
+    pub tvbox: Option<Arc<TvBoxService>>,
+    pub iptv: Option<Arc<IptvService>>,
+    pub notifications: Option<Arc<NotificationService>>,
+}
+
 /// Register the built-in background jobs.
-pub fn register_builtin_tasks(
-    scheduler: &TaskScheduler,
-    db: Arc<Database>,
-    quark: Arc<QuarkService>,
-    cms: Arc<CmsService>,
-    scripts: Option<Arc<ScriptEngineService>>,
-    tvbox: Option<Arc<TvBoxService>>,
-    iptv: Option<Arc<IptvService>>,
-    notifications: Option<Arc<NotificationService>>,
-) {
+pub fn register_builtin_tasks(scheduler: &TaskScheduler, deps: BuiltinTaskDeps) {
+    let BuiltinTaskDeps {
+        db,
+        quark,
+        cms,
+        scripts,
+        tvbox,
+        iptv,
+        notifications,
+    } = deps;
     // 1. Cache & temp-file cleanup (active immediately in Phase 0)
     let db_clean = db.clone();
     let quark_clean = quark.clone();

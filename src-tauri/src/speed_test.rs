@@ -1,21 +1,20 @@
 use crate::error::AppResult;
+use crate::http_client::{build_sanitized_headers, DEFAULT_BROWSER_UA};
+use crate::media_util::resolve_relative_url;
 use crate::models::{MediaHttpHeaders, SourceProbeCandidate, SourceProbeResult};
-use crate::ssrf::sanitize_header_value;
 use futures_util::stream::{self, StreamExt};
 use parking_lot::Mutex;
 use regex::Regex;
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, RANGE, REFERER, USER_AGENT};
+use reqwest::header::{HeaderMap, RANGE};
 use reqwest::Client;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
-use url::Url;
 
 const OK_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 const FAIL_CACHE_TTL: Duration = Duration::from_secs(4 * 60);
 const FAST_SAMPLE_BYTES: usize = 256 * 1024;
 const ACCURATE_SAMPLE_BYTES: usize = 768 * 1024;
-const DEFAULT_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 struct CachedProbe {
     result: SourceProbeResult,
@@ -33,7 +32,6 @@ impl SpeedTestService {
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(6))
             .redirect(reqwest::redirect::Policy::limited(6))
-            .danger_accept_invalid_certs(true)
             .build()?;
         Ok(Self {
             http,
@@ -441,7 +439,6 @@ pub fn parse_m3u8_variants(text: &str, base_url: &str) -> Vec<M3u8Variant> {
     let re_res = RE_RES.get_or_init(|| Regex::new(r"(?i)RESOLUTION=(\d+)x(\d+)").unwrap());
     let re_bw = RE_BW.get_or_init(|| Regex::new(r"(?i)BANDWIDTH=(\d+)").unwrap());
 
-    let base = Url::parse(base_url).ok();
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
     let mut out = Vec::new();
     let mut pending: Option<(Option<u32>, Option<u32>, Option<u64>)> = None;
@@ -464,7 +461,7 @@ pub fn parse_m3u8_variants(text: &str, base_url: &str) -> Vec<M3u8Variant> {
             pending = Some((w, h, bw));
         } else if !line.is_empty() && !line.starts_with('#') {
             if let Some((w, h, bw)) = pending.take() {
-                let resolved = resolve_url(base.as_ref(), line);
+                let resolved = resolve_relative_url(Some(base_url), line);
                 out.push(M3u8Variant {
                     url: resolved,
                     width: w,
@@ -475,22 +472,16 @@ pub fn parse_m3u8_variants(text: &str, base_url: &str) -> Vec<M3u8Variant> {
         }
     }
 
-    out.sort_by(|a, b| {
-        b.height
-            .unwrap_or(0)
-            .cmp(&a.height.unwrap_or(0))
-            .then_with(|| b.bandwidth.unwrap_or(0).cmp(&a.bandwidth.unwrap_or(0)))
-    });
+    out.sort_by_key(|v| std::cmp::Reverse((v.height.unwrap_or(0), v.bandwidth.unwrap_or(0))));
     out
 }
 
 fn find_first_m3u8_segment(text: &str, base_url: &str) -> Option<String> {
-    let base = Url::parse(base_url).ok();
     for line in text.lines().map(str::trim) {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        return Some(resolve_url(base.as_ref(), line));
+        return Some(resolve_relative_url(Some(base_url), line));
     }
     None
 }
@@ -509,15 +500,6 @@ fn find_first_extinf_duration(text: &str) -> Option<f64> {
     None
 }
 
-fn resolve_url(base: Option<&Url>, raw: &str) -> String {
-    if raw.starts_with("http://") || raw.starts_with("https://") {
-        return raw.to_string();
-    }
-    base.and_then(|b| b.join(raw).ok())
-        .map(|u| u.to_string())
-        .unwrap_or_else(|| raw.to_string())
-}
-
 fn parse_total_length_from_headers(headers: &HeaderMap) -> Option<u64> {
     let cr = headers
         .get(reqwest::header::CONTENT_RANGE)
@@ -530,42 +512,8 @@ fn parse_total_length_from_headers(headers: &HeaderMap) -> Option<u64> {
 }
 
 fn build_headers(custom: Option<&MediaHttpHeaders>) -> HeaderMap {
-    let mut map = HeaderMap::new();
-    let ua = custom
-        .and_then(|h| h.user_agent.as_deref())
-        .and_then(sanitize_header_value)
-        .unwrap_or_else(|| DEFAULT_UA.to_string());
-    if let Ok(v) = HeaderValue::from_str(&ua) {
-        map.insert(USER_AGENT, v);
-    }
-    if let Some(h) = custom {
-        if let Some(r) = h.referer.as_deref().and_then(sanitize_header_value) {
-            if let Ok(v) = HeaderValue::from_str(&r) {
-                map.insert(REFERER, v);
-            }
-        }
-        if let Some(o) = h.origin.as_deref().and_then(sanitize_header_value) {
-            if let Ok(v) = HeaderValue::from_str(&o) {
-                map.insert(reqwest::header::ORIGIN, v);
-            }
-        }
-        if let Some(c) = h.cookie.as_deref().and_then(sanitize_header_value) {
-            if let Ok(v) = HeaderValue::from_str(&c) {
-                map.insert(reqwest::header::COOKIE, v);
-            }
-        }
-        for (k, v) in &h.extra {
-            if let (Some(ck), Some(cv)) = (sanitize_header_value(k), sanitize_header_value(v)) {
-                if let (Ok(hn), Ok(hv)) = (
-                    HeaderName::from_bytes(ck.as_bytes()),
-                    HeaderValue::from_str(&cv),
-                ) {
-                    map.insert(hn, hv);
-                }
-            }
-        }
-    }
-    map
+    let default_headers = MediaHttpHeaders::default();
+    build_sanitized_headers(custom.unwrap_or(&default_headers), DEFAULT_BROWSER_UA, None, None)
 }
 
 fn make_terminal_result(key: &str, url: &str, status: &str, msg: &str) -> SourceProbeResult {

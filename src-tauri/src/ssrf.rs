@@ -99,6 +99,12 @@ pub fn parse_proxy_url(raw: &str, allow_private: bool) -> AppResult<Url> {
     }
 
     let parsed = Url::parse(trimmed).map_err(|_| AppError::msg("无效的代理 URL"))?;
+    validate_parsed_url(&parsed, allow_private)?;
+    Ok(parsed)
+}
+
+/// Validate an already-parsed `Url` against PrismPlay's outbound HTTP/SSRF rules.
+pub fn validate_parsed_url(parsed: &Url, allow_private: bool) -> AppResult<()> {
     match parsed.scheme() {
         "http" | "https" => {}
         other => {
@@ -142,7 +148,13 @@ pub fn parse_proxy_url(raw: &str, allow_private: bool) -> AppResult<Url> {
         }
     }
 
-    Ok(parsed)
+    Ok(())
+}
+
+/// Returns `true` when `raw` is a valid HTTP(S) URL whose host targets a local/private address.
+/// Used to enforce privilege monotonicity (a public remote playlist cannot pivot sub-requests to LAN/loopback).
+pub fn is_local_or_private_http_url(raw: &str) -> bool {
+    parse_proxy_url(raw, true).is_ok() && parse_proxy_url(raw, false).is_err()
 }
 
 #[cfg(test)]

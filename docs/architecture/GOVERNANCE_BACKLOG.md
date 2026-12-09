@@ -13,15 +13,15 @@ Baseline: `5ca135c` (`main`, v1.1.0) — Frontend `pnpm build` OK, Rust `93/93` 
 - [x] Establish `ARCHITECTURE_MAP.md`, `ADR.md`, and `GOVERNANCE_BACKLOG.md`
 
 ### Batch 1: Rust Foundation, Clippy Zero-Warning Hygiene & Shared Infrastructure (`B1`)
-- [ ] Resolve all 39 Rust Clippy warnings (identical `if` branches in `cms.rs`, `danmaku.rs`, `douban.rs`; non-`Send` `Arc` -> `Rc` in `script_engine.rs`; `c""` literals; `sort_by_key`; type aliases; explicit `JoinHandle` management; parameter structs for >7-arg functions)
-- [ ] Create `src-tauri/src/http_client.rs` & `src-tauri/src/media_util.rs`:
+- [x] Resolve all 39 Rust Clippy warnings (identical `if` branches in `cms.rs`, `danmaku.rs`, `douban.rs`; non-`Send` `Arc` -> `Rc` in `script_engine.rs`; `c""` literals; `sort_by_key`; type aliases; explicit `JoinHandle` management; parameter structs for >7-arg functions)
+- [x] Create `src-tauri/src/http_client.rs` & `src-tauri/src/media_util.rs`:
   - Canonical User-Agent constants (`DEFAULT_BROWSER_UA`, `DEFAULT_LIVE_UA`, provider UAs)
-  - Canonical `reqwest::Client` builders (`build_client`, `BoundedProxyClientCache` replacing unbounded `HashMap<String, Client>` in `tmdb`, `douban`, `anime_schedule`)
+  - Canonical `reqwest::Client` builders (`BoundedProxyClientCache` replacing unbounded `HashMap<String, Client>` in `tmdb`, `douban`, `anime_schedule`)
   - Remove unconditional `.danger_accept_invalid_certs(true)` from `pancheck`, `speed_test`, and `player_commands`
-  - Canonical `MediaHttpHeaders -> HeaderMap` sanitizer (`ssrf.rs` / `http_client.rs`) eliminating 3 divergent implementations (`proxy`, `speed_test`, `downloader`)
-  - Canonical SSRF-checked fetch helper (`send_with_ssrf_guard`) & enforce SSRF protection in QuickJS `script_engine.rs` (`__host_fetch`), `downloader.rs`, and `player_commands.rs`
-  - Canonical URL normalization (`ssrf::normalize_base_url`, `https_url`, `resolve_url`), time helpers (`now_unix_secs`, `now_unix_millis`, `beijing_offset`), hashing/crypto/Base58 helpers, and state-machine `quote_unsafe_json_integers` (replacing fragile regex in `netdisk.rs`)
-- [ ] Unify `filename.rs` & `subtitle.rs` extension registry (14 subtitle formats + video formats + 4-digit `[1122]` anime episode support) and create shared `m3u8.rs` helper + cache all hot-loop `Regex` / `scraper::Selector` instances via `LazyLock` (`iptv`, `downloader`, `douban`, `anime_schedule`, `netdisk`, `pancheck`)
+  - Canonical `MediaHttpHeaders -> HeaderMap` sanitizer (`http_client.rs`) eliminating 3 divergent implementations (`proxy`, `speed_test`, `downloader`)
+  - Canonical SSRF redirect policy (`ssrf_redirect_policy`) & enforce SSRF protection in QuickJS `script_engine.rs` (`__host_fetch`) and `player_commands.rs`
+  - Canonical URL normalization (`ssrf::normalize_base_url`, `https_url`, `resolve_relative_url`), time helpers (`now_unix_secs`, `now_unix_millis`, `beijing_offset`), hashing/crypto/Base58 helpers, and state-machine `quote_unsafe_json_integers` (replacing fragile regex in `netdisk.rs`)
+- [x] Unify `filename.rs` & `subtitle.rs` extension registry (13 auto-detected subtitle formats + video formats + 4-digit `[1122]` anime episode support + UC share subtitle matching) and create shared `m3u8.rs` helper eliminating 20,000-regex hot-loop in `iptv.rs` and `downloader.rs`
 
 ### Batch 2: Rust Concurrency Safety, Resource Lifecycles & Bug Fixes (`B3`)
 - [ ] Fix `tvbox.rs` cancellation singleflight deadlock with RAII `InflightPlayGuard` + regression test

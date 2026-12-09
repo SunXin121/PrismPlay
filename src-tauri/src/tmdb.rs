@@ -1,9 +1,11 @@
 use crate::error::{AppError, AppResult};
+use crate::http_client::BoundedProxyClientCache;
 use crate::models::{
     TmdbCast, TmdbCreditsResponse, TmdbCrew, TmdbDetail, TmdbEpisode, TmdbGenre, TmdbImageItem,
     TmdbImagesResponse, TmdbItem, TmdbPagedResult, TmdbSeasonSummary, TmdbSettings, TmdbVideoItem,
     DEFAULT_TMDB_API_BASE,
 };
+use crate::ssrf::normalize_base_url;
 use parking_lot::RwLock;
 use regex::Regex;
 use reqwest::Client;
@@ -19,11 +21,12 @@ struct CacheEntry<T> {
     expires_at: Instant,
 }
 
+type TmdbImagesPageValue = (Vec<TmdbImageItem>, usize, usize);
+
 pub struct TmdbService {
-    default_client: Client,
-    proxy_clients: RwLock<HashMap<String, Client>>,
+    clients: BoundedProxyClientCache,
     key_cursor: AtomicUsize,
-    images_cache: RwLock<HashMap<String, CacheEntry<(Vec<TmdbImageItem>, usize, usize)>>>,
+    images_cache: RwLock<HashMap<String, CacheEntry<TmdbImagesPageValue>>>,
     episode_images_cache: RwLock<HashMap<String, CacheEntry<Vec<TmdbImageItem>>>>,
     videos_cache: RwLock<HashMap<String, CacheEntry<Vec<TmdbVideoItem>>>>,
     credits_cache: RwLock<HashMap<String, CacheEntry<TmdbCreditsResponse>>>,
@@ -33,15 +36,13 @@ pub struct TmdbService {
 
 impl TmdbService {
     pub fn new() -> AppResult<Self> {
-        let default_client = Client::builder()
-            .pool_max_idle_per_host(4)
-            .pool_idle_timeout(Duration::from_secs(25))
-            .connect_timeout(Duration::from_secs(12))
-            .timeout(Duration::from_secs(20))
-            .build()?;
+        let clients = BoundedProxyClientCache::new(
+            Duration::from_secs(12),
+            Duration::from_secs(25),
+            None,
+        )?;
         Ok(Self {
-            default_client,
-            proxy_clients: RwLock::new(HashMap::new()),
+            clients,
             key_cursor: AtomicUsize::new(0),
             images_cache: RwLock::new(HashMap::new()),
             episode_images_cache: RwLock::new(HashMap::new()),
@@ -53,6 +54,7 @@ impl TmdbService {
     }
 
     pub fn clear_cache(&self) {
+        self.clients.clear();
         self.images_cache.write().clear();
         self.episode_images_cache.write().clear();
         self.videos_cache.write().clear();
@@ -87,24 +89,9 @@ impl TmdbService {
     }
 
     fn client_for(&self, proxy_url: &str) -> AppResult<Client> {
-        let trimmed = proxy_url.trim();
-        if trimmed.is_empty() {
-            return Ok(self.default_client.clone());
-        }
-        if let Some(c) = self.proxy_clients.read().get(trimmed) {
-            return Ok(c.clone());
-        }
-        let proxy = reqwest::Proxy::all(trimmed)
-            .map_err(|e| AppError::msg(format!("TMDB 代理地址无效: {e}")))?;
-        let client = Client::builder()
-            .proxy(proxy)
-            .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(30))
-            .build()?;
-        self.proxy_clients
-            .write()
-            .insert(trimmed.to_string(), client.clone());
-        Ok(client)
+        self.clients
+            .client_for(proxy_url)
+            .map_err(|e| AppError::msg(format!("TMDB 代理地址无效: {e}")))
     }
 
     fn next_api_key(&self, raw_keys: &str) -> AppResult<String> {
@@ -121,11 +108,11 @@ impl TmdbService {
     }
 
     fn base_url(cfg: &TmdbSettings) -> String {
-        let b = cfg.api_base_url.trim().trim_end_matches('/');
+        let b = normalize_base_url(&cfg.api_base_url);
         if b.is_empty() {
             DEFAULT_TMDB_API_BASE.to_string()
         } else {
-            b.to_string()
+            b
         }
     }
 

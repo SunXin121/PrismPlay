@@ -1,10 +1,12 @@
 use crate::db::{Database, KV_CONFIG_FILE, KV_CUSTOM_CATEGORIES};
 use crate::error::{AppError, AppResult};
 use crate::filename::parse_video_filename;
+use crate::http_client::DEFAULT_BROWSER_UA;
+pub use crate::media_util::quote_unsafe_json_integers;
 use crate::models::{
-    CmsCategoryNode, CmsEpisode, CmsPagedResult, CmsPlayGroup, CmsVideoItem,
-    ConfigMergeSummary, ConfigSubscriptionSettings, LiveSourceStub, MediaEpisodeItem,
-    MediaPlayLine, SourceValidationResult, UnifiedPlaySession, VideoSourceConfig,
+    CmsCategoryNode, CmsEpisode, CmsPagedResult, CmsPlayGroup, CmsVideoItem, ConfigMergeSummary,
+    ConfigSubscriptionSettings, LiveSourceStub, MediaEpisodeItem, MediaPlayLine,
+    SourceValidationResult, UnifiedPlaySession, VideoSourceConfig,
 };
 use chrono::Utc;
 use quick_xml::events::Event;
@@ -17,8 +19,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use url::Url;
 
-const CMS_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36";
-const MAX_SAFE_JS_INTEGER: i128 = 9_007_199_254_740_991; // 2^53 - 1
+const CMS_USER_AGENT: &str = DEFAULT_BROWSER_UA;
 const MAX_CMS_BODY_BYTES: usize = 12 * 1024 * 1024;
 const MAX_CONFIG_BODY_BYTES: usize = 8 * 1024 * 1024;
 
@@ -70,102 +71,6 @@ pub fn is_yellow_category(type_name: &str) -> bool {
 
 pub fn is_category_allowed(type_name: &str, disable_yellow_filter: bool) -> bool {
     disable_yellow_filter || !is_yellow_category(type_name)
-}
-
-/// Quote JSON integer literals outside strings whose magnitude exceeds `Number.MAX_SAFE_INTEGER`
-/// (`2^53 - 1`), preventing precision loss for huge `vod_id` numbers such as `641923321063014840`.
-pub fn quote_unsafe_json_integers(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let len = bytes.len();
-    let mut out = String::with_capacity(len + 64);
-    let mut i = 0usize;
-    let mut in_string = false;
-
-    while i < len {
-        let b = bytes[i];
-        if in_string {
-            if b == b'\\' && i + 1 < len {
-                let start = i;
-                i += 1;
-                // Advance full UTF-8 char after backslash
-                let ch_len = utf8_char_len(bytes[i]);
-                let end = (i + ch_len).min(len);
-                out.push_str(&text[start..end]);
-                i = end;
-                continue;
-            }
-            if b == b'"' {
-                in_string = false;
-                out.push('"');
-                i += 1;
-                continue;
-            }
-            let ch_len = utf8_char_len(b);
-            let end = (i + ch_len).min(len);
-            out.push_str(&text[i..end]);
-            i = end;
-            continue;
-        }
-
-        if b == b'"' {
-            in_string = true;
-            out.push('"');
-            i += 1;
-            continue;
-        }
-
-        if b == b'-' || b.is_ascii_digit() {
-            let mut j = i + 1;
-            while j < len
-                && (bytes[j].is_ascii_digit()
-                    || matches!(bytes[j], b'.' | b'e' | b'E' | b'+' | b'-'))
-            {
-                j += 1;
-            }
-            let token = &text[i..j];
-            let is_plain_int = {
-                let digits = token.strip_prefix('-').unwrap_or(token);
-                !digits.is_empty() && digits.bytes().all(|d| d.is_ascii_digit())
-            };
-            let is_unsafe = if is_plain_int {
-                match token.parse::<i128>() {
-                    Ok(v) => v.abs() > MAX_SAFE_JS_INTEGER,
-                    Err(_) => true, // exceeds i128!
-                }
-            } else {
-                false
-            };
-            if is_unsafe {
-                out.push('"');
-                out.push_str(token);
-                out.push('"');
-            } else {
-                out.push_str(token);
-            }
-            i = j;
-            continue;
-        }
-
-        let ch_len = utf8_char_len(b);
-        let end = (i + ch_len).min(len);
-        out.push_str(&text[i..end]);
-        i = end;
-    }
-
-    out
-}
-
-#[inline]
-fn utf8_char_len(first_byte: u8) -> usize {
-    if first_byte < 0x80 {
-        1
-    } else if first_byte < 0xE0 {
-        2
-    } else if first_byte < 0xF0 {
-        3
-    } else {
-        4
-    }
 }
 
 pub fn clean_html_tags(input: &str) -> String {
@@ -239,9 +144,7 @@ fn play_group_score(group: &CmsPlayGroup) -> (u8, usize) {
         } else {
             3
         }
-    } else if direct_cnt > 0 {
-        2
-    } else if name_lower.contains("m3u8") {
+    } else if direct_cnt > 0 || name_lower.contains("m3u8") {
         2
     } else {
         1
@@ -320,7 +223,7 @@ pub fn parse_play_groups(play_from: &str, play_url: &str) -> Vec<CmsPlayGroup> {
     }
 
     // Put best playable (M3U8 / direct video / most episodes) group first while preserving all groups
-    groups.sort_by(|a, b| play_group_score(b).cmp(&play_group_score(a)));
+    groups.sort_by_key(|g| std::cmp::Reverse(play_group_score(g)));
     groups
 }
 
@@ -378,8 +281,8 @@ fn val_as_f64(v: Option<&Value>) -> Option<f64> {
     }
 }
 
-fn build_cms_video_item(
-    site: &VideoSourceConfig,
+#[derive(Default)]
+struct RawCmsVideoFields {
     id: String,
     title: String,
     poster: String,
@@ -392,7 +295,23 @@ fn build_cms_video_item(
     douban_id: Option<i64>,
     rating: Option<f64>,
     play_groups: Vec<CmsPlayGroup>,
-) -> CmsVideoItem {
+}
+
+fn build_cms_video_item(site: &VideoSourceConfig, raw: RawCmsVideoFields) -> CmsVideoItem {
+    let RawCmsVideoFields {
+        id,
+        title,
+        poster,
+        year_raw,
+        content_raw,
+        type_name,
+        vod_class,
+        vod_remarks,
+        vod_total,
+        douban_id,
+        rating,
+        play_groups,
+    } = raw;
     let mut groups = play_groups;
     if groups.is_empty() && !content_raw.is_empty() {
         let fallback = extract_m3u8_from_content(&content_raw);
@@ -517,18 +436,20 @@ fn parse_cms_json(
 
             results.push(build_cms_video_item(
                 site,
-                id,
-                title,
-                val_as_string(item.get("vod_pic")),
-                val_as_string(item.get("vod_year")),
-                val_as_string(item.get("vod_content")),
-                type_name,
-                val_as_string(item.get("vod_class")),
-                val_as_string(item.get("vod_remarks")),
-                val_as_i64(item.get("vod_total")),
-                val_as_i64(item.get("vod_douban_id")),
-                rating,
-                groups,
+                RawCmsVideoFields {
+                    id,
+                    title,
+                    poster: val_as_string(item.get("vod_pic")),
+                    year_raw: val_as_string(item.get("vod_year")),
+                    content_raw: val_as_string(item.get("vod_content")),
+                    type_name,
+                    vod_class: val_as_string(item.get("vod_class")),
+                    vod_remarks: val_as_string(item.get("vod_remarks")),
+                    vod_total: val_as_i64(item.get("vod_total")),
+                    douban_id: val_as_i64(item.get("vod_douban_id")),
+                    rating,
+                    play_groups: groups,
+                },
             ));
         }
     }
@@ -733,18 +654,19 @@ fn parse_cms_xml(
                                     .filter(|f| f.is_finite() && *f > 0.0);
                                 results.push(build_cms_video_item(
                                     site,
-                                    acc.id,
-                                    acc.name,
-                                    acc.pic,
-                                    acc.year,
-                                    acc.des,
-                                    acc.type_name,
-                                    String::new(),
-                                    acc.note,
-                                    None,
-                                    douban_id,
-                                    rating,
-                                    groups,
+                                    RawCmsVideoFields {
+                                        id: acc.id,
+                                        title: acc.name,
+                                        poster: acc.pic,
+                                        year_raw: acc.year,
+                                        content_raw: acc.des,
+                                        type_name: acc.type_name,
+                                        vod_remarks: acc.note,
+                                        douban_id,
+                                        rating,
+                                        play_groups: groups,
+                                        ..Default::default()
+                                    },
                                 ));
                             }
                         }
@@ -764,15 +686,13 @@ fn parse_cms_xml(
                                 "des" | "content" => acc.des = val,
                                 "score" | "douban_score" => acc.score = val,
                                 "douban_id" => acc.douban_id = val,
-                                "dd" => {
-                                    if !val.is_empty() {
-                                        acc.play_froms.push(if current_dd_flag.is_empty() {
-                                            format!("线路{}", acc.play_froms.len() + 1)
-                                        } else {
-                                            current_dd_flag.clone()
-                                        });
-                                        acc.play_urls.push(val);
-                                    }
+                                "dd" if !val.is_empty() => {
+                                    acc.play_froms.push(if current_dd_flag.is_empty() {
+                                        format!("线路{}", acc.play_froms.len() + 1)
+                                    } else {
+                                        current_dd_flag.clone()
+                                    });
+                                    acc.play_urls.push(val);
                                 }
                                 _ => {}
                             }
@@ -1174,21 +1094,18 @@ impl CmsService {
 
         Ok(build_cms_video_item(
             site,
-            id.to_string(),
-            title,
-            poster,
-            year,
-            desc,
-            String::new(),
-            String::new(),
-            String::new(),
-            None,
-            None,
-            None,
-            vec![CmsPlayGroup {
-                name: "详情提取".to_string(),
-                episodes: eps,
-            }],
+            RawCmsVideoFields {
+                id: id.to_string(),
+                title,
+                poster,
+                year_raw: year,
+                content_raw: desc,
+                play_groups: vec![CmsPlayGroup {
+                    name: "详情提取".to_string(),
+                    episodes: eps,
+                }],
+                ..Default::default()
+            },
         ))
     }
 
@@ -1770,7 +1687,7 @@ mod tests {
         assert_eq!(parsed.results.len(), 1);
         assert_eq!(parsed.results[0].id, "641923321063014840");
         assert_eq!(parsed.results[0].year, "2014");
-        assert_eq!(parsed.results[0].desc, "一段 太空 &时间之旅".replace(" &", " &").trim());
+        assert_eq!(parsed.results[0].desc, "一段 太空 &时间之旅");
         // M3U8 play group ranked first
         assert_eq!(parsed.results[0].play_groups.len(), 2);
         assert_eq!(parsed.results[0].play_groups[0].name, "bfzym3u8");

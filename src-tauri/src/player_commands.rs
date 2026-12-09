@@ -1,16 +1,18 @@
 use crate::commands::AppState;
 use crate::error::{AppError, AppResult};
+use crate::filename::is_video_file;
+use crate::http_client::{build_sanitized_headers, ssrf_redirect_policy, DEFAULT_BROWSER_UA};
 use crate::models::{
     DanmakuFilterRule, DanmakuHeatmapData, DanmakuLoadedInfo, DanmakuRenderItem, DanmakuSettings,
     FavoriteUpdateCheckSummary, MediaHttpHeaders, PreparedSubtitleInfo, SourceProbeCandidate,
     SourceProbeResult,
 };
+use crate::ssrf::parse_proxy_url;
 use crate::subtitle::{convert_subtitle_text, prepare_local_subtitle};
 use crate::update_checker::run_favorite_update_check;
 use base64::Engine;
-use reqwest::header::RANGE;
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -27,7 +29,7 @@ fn shared_prefetch_client() -> AppResult<&'static reqwest::Client> {
         .pool_idle_timeout(Duration::from_secs(20))
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(10))
-        .danger_accept_invalid_certs(true)
+        .redirect(ssrf_redirect_policy(false, 5))
         .build()?;
     let _ = CLIENT.set(built);
     Ok(CLIENT.get().expect("prefetch client initialized"))
@@ -64,6 +66,7 @@ pub async fn player_clear_speed_cache(state: State<'_, AppState>) -> AppResult<(
 
 #[tauri::command]
 pub async fn player_prefetch_stream(
+    state: State<'_, AppState>,
     url: String,
     headers: Option<MediaHttpHeaders>,
 ) -> AppResult<usize> {
@@ -71,20 +74,22 @@ pub async fn player_prefetch_stream(
     if !target.starts_with("http://") && !target.starts_with("https://") {
         return Ok(0);
     }
+    // Allow PrismPlay's own authenticated loopback proxy port; enforce public SSRF guard otherwise.
+    let local_proxy_prefix = format!("http://127.0.0.1:{}/", state.proxy.port());
+    let allow_private = target.starts_with(&local_proxy_prefix);
+    let parsed = match parse_proxy_url(target, allow_private) {
+        Ok(u) => u,
+        Err(_) => return Ok(0),
+    };
     let client = shared_prefetch_client()?;
-    let mut req = client.get(target).header(RANGE, "bytes=0-131071");
-    if let Some(h) = headers {
-        if let Some(ua) = h.user_agent.filter(|s| !s.is_empty()) {
-            req = req.header(reqwest::header::USER_AGENT, ua);
-        }
-        if let Some(r) = h.referer.filter(|s| !s.is_empty()) {
-            req = req.header(reqwest::header::REFERER, r);
-        }
-        if let Some(c) = h.cookie.filter(|s| !s.is_empty()) {
-            req = req.header(reqwest::header::COOKIE, c);
-        }
-    }
-    let resp = req.send().await?;
+    let default_headers = MediaHttpHeaders::default();
+    let header_map = build_sanitized_headers(
+        headers.as_ref().unwrap_or(&default_headers),
+        DEFAULT_BROWSER_UA,
+        None,
+        Some("bytes=0-131071"),
+    );
+    let resp = client.get(parsed).headers(header_map).send().await?;
     let bytes = resp.bytes().await.unwrap_or_default();
     Ok(bytes.len())
 }
@@ -97,8 +102,21 @@ pub async fn player_extract_thumbnail(
     width: Option<u32>,
 ) -> AppResult<Option<String>> {
     let target = stream_url.trim();
-    if target.is_empty() || !time_sec.is_finite() || time_sec < 0.0 {
+    if target.is_empty() || target.starts_with('-') || !time_sec.is_finite() || time_sec < 0.0 {
         return Ok(None);
+    }
+    // Restrict ffmpeg inputs strictly to valid HTTP(S) URLs (own proxy or public remote) or existing local video files.
+    let local_proxy_prefix = format!("http://127.0.0.1:{}/", state.proxy.port());
+    if target.starts_with("http://") || target.starts_with("https://") {
+        let allow_private = target.starts_with(&local_proxy_prefix);
+        if parse_proxy_url(target, allow_private).is_err() {
+            return Ok(None);
+        }
+    } else {
+        let local_path = Path::new(target);
+        if !local_path.is_file() || !is_video_file(target) {
+            return Ok(None);
+        }
     }
     let Ok(ffmpeg) = which::which("ffmpeg") else {
         return Ok(None);
@@ -141,6 +159,8 @@ pub async fn player_extract_thumbnail(
         "-loglevel",
         "error",
         "-nostdin",
+        "-protocol_whitelist",
+        "file,http,https,tcp,tls,crypto",
         "-threads",
         "1",
         "-ss",

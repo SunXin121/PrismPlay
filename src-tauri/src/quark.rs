@@ -2,7 +2,9 @@ use crate::db::Database;
 use crate::error::{AppError, AppResult};
 use crate::filename::{
     is_subtitle_file, is_video_file, match_subtitle_to_video, parse_video_filename,
+    sanitize_filename as sanitize_safe_filename, VideoMatchCandidate,
 };
+use crate::media_util::{decode_base58_json, encode_base58_json};
 use crate::models::{
     QuarkLinkCheckResult, QuarkPlayUrlItem, QuarkSessionInfo, QuarkSettings, QuarkShareFile,
     QuarkSubtitleFile, QuarkTransferResult, SavedQuarkFileRecord,
@@ -462,17 +464,24 @@ impl QuarkService {
                 .then_with(|| a.name.cmp(&b.name))
         });
 
-        let video_match_tuples: Vec<(String, String, String, Option<u32>, Option<u32>)> = videos
+        let video_match_candidates: Vec<VideoMatchCandidate> = videos
             .iter()
-            .map(|v| (v.fid.clone(), v.name.clone(), v.pdir_fid.clone(), v.season, v.episode))
+            .map(|v| VideoMatchCandidate {
+                fid: v.fid.clone(),
+                name: v.name.clone(),
+                pdir: v.pdir_fid.clone(),
+                season: v.season,
+                episode: v.episode,
+            })
             .collect();
 
         let subtitles: Vec<QuarkSubtitleFile> = raw_items
             .iter()
             .filter(|i| is_subtitle_file(&i.file_name))
             .map(|i| {
-                let matched = match_subtitle_to_video(&i.file_name, &i.pdir_fid, &video_match_tuples)
-                    .map(ToString::to_string);
+                let matched =
+                    match_subtitle_to_video(&i.file_name, &i.pdir_fid, &video_match_candidates)
+                        .map(ToString::to_string);
                 QuarkSubtitleFile {
                     fid: i.fid.clone(),
                     name: i.file_name.clone(),
@@ -1134,7 +1143,7 @@ impl QuarkService {
 
         tokio::fs::create_dir_all(cache_dir).await?;
         let safe_name = sanitize_filename(&sub.name);
-        let dest = cache_dir.join(format!("{}_{}", &session.share_id, safe_name));
+        let dest = cache_dir.join(format!("{}_{safe_name}", session.share_id));
         if dest.exists() {
             return Ok(dest);
         }
@@ -1599,16 +1608,12 @@ pub fn build_session_id(share_url: &str, passcode: &str) -> String {
         share_url: share_url.to_string(),
         passcode: passcode.to_string(),
     };
-    let json = serde_json::to_vec(&payload).unwrap_or_default();
-    bs58::encode(json).into_string()
+    encode_base58_json(&payload).unwrap_or_default()
 }
 
 pub fn parse_session_id(id: &str) -> AppResult<(String, String)> {
-    let bytes = bs58::decode(id)
-        .into_vec()
-        .map_err(|_| AppError::msg("无效的夸克播放会话 ID"))?;
     let payload: SessionIdPayload =
-        serde_json::from_slice(&bytes).map_err(|_| AppError::msg("无法解析夸克播放会话 ID"))?;
+        decode_base58_json(id).map_err(|_| AppError::msg("无效的夸克播放会话 ID"))?;
     if payload.share_url.trim().is_empty() {
         return Err(AppError::msg("会话 ID 缺少分享链接"));
     }
@@ -1625,20 +1630,7 @@ fn normalize_drive_path(path: &str) -> String {
 }
 
 fn sanitize_filename(name: &str) -> String {
-    let cleaned: String = name
-        .chars()
-        .map(|c| match c {
-            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' | '\r' | '\n' | '\t' => ' ',
-            _ => c,
-        })
-        .collect();
-    let compact: String = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-    let truncated: String = compact.chars().take(80).collect();
-    if truncated.is_empty() {
-        "quark-temp".to_string()
-    } else {
-        truncated
-    }
+    sanitize_safe_filename(name, "quark-temp")
 }
 
 fn build_temp_folder_name(pwd_id: &str, title: &str) -> String {

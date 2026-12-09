@@ -815,7 +815,7 @@ pub async fn sources_search_multi(
     }
 
     // Higher weight sources first
-    targets.sort_by(|a, b| b.0.cmp(&a.0));
+    targets.sort_by_key(|a| std::cmp::Reverse(a.0));
     let searched_sources = targets.len();
     let cms_svc = state.cms.clone();
     let tvbox_svc = state.tvbox.clone();
@@ -857,7 +857,7 @@ pub async fn sources_search_multi(
             Err(_) => failed_sources += 1,
         }
     }
-    bucketed.sort_by(|a, b| b.0.cmp(&a.0));
+    bucketed.sort_by_key(|a| std::cmp::Reverse(a.0));
     let results: Vec<CmsVideoItem> = bucketed.into_iter().flat_map(|(_, v)| v).collect();
 
     Ok(MultiSourceSearchResponse {

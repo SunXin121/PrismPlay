@@ -1,5 +1,8 @@
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
+use crate::http_client::{DEFAULT_BROWSER_UA, DEFAULT_LIVE_UA};
+use crate::m3u8::extract_m3u_attr;
+use crate::media_util::beijing_offset;
 use crate::models::{
     EpgChannelSchedule, EpgProgramItem, IptvAggregatedChannel, IptvChannelItem, IptvChannelLine,
     IptvChannelsPayload, IptvLineProbeResult, IptvRefreshSummary, IptvSourceRecord,
@@ -21,8 +24,8 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use url::Url;
 
-const DEFAULT_IPTV_UA: &str = "AptvPlayer/1.4.10";
-const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36";
+const DEFAULT_IPTV_UA: &str = DEFAULT_LIVE_UA;
+const BROWSER_UA: &str = DEFAULT_BROWSER_UA;
 const EPG_CACHE_TTL_SECS: i64 = 6 * 3600;
 const MAX_PLAYLIST_BYTES: usize = 24 * 1024 * 1024;
 const MAX_EPG_BYTES: usize = 48 * 1024 * 1024;
@@ -620,13 +623,7 @@ pub fn parse_live_playlist(
 }
 
 fn attr_regex(name: &str, line: &str) -> String {
-    let pat = format!(r#"(?i){}\s*=\s*"([^"]*)""#, regex::escape(name));
-    Regex::new(&pat)
-        .ok()
-        .and_then(|re| re.captures(line))
-        .and_then(|c| c.get(1))
-        .map(|m| m.as_str().trim().to_string())
-        .unwrap_or_default()
+    extract_m3u_attr(line, name).unwrap_or_default()
 }
 
 fn resolve_url(raw: &str, base_url: Option<&str>) -> String {
@@ -1005,7 +1002,7 @@ fn parse_xmltv_time(raw: &str) -> (String, i64) {
     } else {
         8 * 3600 // default CST (+0800) for Chinese IPTV XMLTV feeds
     };
-    let offset = FixedOffset::east_opt(offset_secs).unwrap_or_else(|| FixedOffset::east_opt(8 * 3600).unwrap());
+    let offset = FixedOffset::east_opt(offset_secs).unwrap_or_else(beijing_offset);
     let dt: DateTime<FixedOffset> = offset
         .from_local_datetime(&naive)
         .single()

@@ -172,7 +172,7 @@ pub fn prepare_local_subtitle(input_path: &Path, cache_dir: &Path) -> AppResult<
     std::fs::create_dir_all(cache_dir)?;
     let mut hasher = Sha256::new();
     hasher.update(input_path.to_string_lossy().as_bytes());
-    hasher.update(&raw.len().to_le_bytes());
+    hasher.update(raw.len().to_le_bytes());
     let digest = hex::encode(&hasher.finalize()[..8]);
     let out_path = cache_dir.join(format!("sub_{digest}.{out_ext}"));
     std::fs::write(&out_path, out_text.as_bytes())

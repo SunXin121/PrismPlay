@@ -51,8 +51,7 @@ const MAX_REDIRECT_HOPS: usize = 6;
 const REDIRECT_CACHE_TTL: Duration = Duration::from_secs(300);
 const DEFAULT_PROFILE_TTL: Duration = Duration::from_secs(6 * 3600);
 const MAX_PROXY_PROFILES: usize = 256;
-const DEFAULT_BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36";
-const DEFAULT_LIVE_UA: &str = "AptvPlayer/1.4.10";
+pub use crate::http_client::{DEFAULT_BROWSER_UA, DEFAULT_LIVE_UA};
 const HEAD_PIN_LIMIT: u64 = 1024 * 1024; // Pin first 1 MiB
 const TAIL_PIN_LIMIT: u64 = 2 * 1024 * 1024; // Pin last 2 MiB
 const CHUNK_MAX_RETRIES: usize = 3;
@@ -73,6 +72,8 @@ struct ProxyProfile {
 struct ProxyProfileStore {
     entries: HashMap<String, ProxyProfile>,
 }
+
+type ProxyProfileSnapshot = (MediaHttpHeaders, bool, Option<Arc<dyn StreamUrlRenewer>>);
 
 impl ProxyProfileStore {
     fn prune(&mut self) {
@@ -99,10 +100,7 @@ impl ProxyProfileStore {
         token
     }
 
-    fn get_snapshot(
-        &mut self,
-        token: &str,
-    ) -> Option<(MediaHttpHeaders, bool, Option<Arc<dyn StreamUrlRenewer>>)> {
+    fn get_snapshot(&mut self, token: &str) -> Option<ProxyProfileSnapshot> {
         let now = Instant::now();
         if let Some(p) = self.entries.get(token) {
             if p.expires_at > now {
@@ -445,7 +443,7 @@ fn spawn_write_disk_image_cache(
         return;
     }
     let write_count = state.image_disk_writes.fetch_add(1, Ordering::Relaxed) + 1;
-    let should_prune = write_count % 64 == 0;
+    let should_prune = write_count.is_multiple_of(64);
     let pruning_flag = state.image_disk_pruning.clone();
 
     tokio::task::spawn_blocking(move || {
@@ -1973,65 +1971,7 @@ fn build_upstream_headers(
     default_referer: Option<&str>,
     range: Option<&str>,
 ) -> reqwest::header::HeaderMap {
-    let mut map = reqwest::header::HeaderMap::new();
-
-    let ua = custom
-        .user_agent
-        .as_deref()
-        .and_then(sanitize_header_value)
-        .unwrap_or_else(|| default_ua.to_string());
-    if let Ok(v) = reqwest::header::HeaderValue::from_str(&ua) {
-        map.insert(reqwest::header::USER_AGENT, v);
-    }
-
-    let referer = custom
-        .referer
-        .as_deref()
-        .and_then(sanitize_header_value)
-        .or_else(|| default_referer.and_then(sanitize_header_value));
-    if let Some(r) = referer {
-        if let Ok(v) = reqwest::header::HeaderValue::from_str(&r) {
-            map.insert(reqwest::header::REFERER, v);
-        }
-    }
-
-    if let Some(orig) = custom.origin.as_deref().and_then(sanitize_header_value) {
-        if let Ok(v) = reqwest::header::HeaderValue::from_str(&orig) {
-            map.insert(reqwest::header::ORIGIN, v);
-        }
-    }
-
-    if let Some(cookie) = custom.cookie.as_deref().and_then(sanitize_header_value) {
-        if let Ok(v) = reqwest::header::HeaderValue::from_str(&cookie) {
-            map.insert(reqwest::header::COOKIE, v);
-        }
-    }
-
-    for (k, v) in &custom.extra {
-        let lower = k.trim().to_ascii_lowercase();
-        if matches!(
-            lower.as_str(),
-            "" | "host" | "connection" | "content-length" | "transfer-encoding" | "range"
-        ) {
-            continue;
-        }
-        if let (Some(clean_val), Ok(name)) = (
-            sanitize_header_value(v),
-            reqwest::header::HeaderName::from_bytes(lower.as_bytes()),
-        ) {
-            if let Ok(val) = reqwest::header::HeaderValue::from_str(&clean_val) {
-                map.insert(name, val);
-            }
-        }
-    }
-
-    if let Some(rng) = range.and_then(sanitize_header_value) {
-        if let Ok(v) = reqwest::header::HeaderValue::from_str(&rng) {
-            map.insert(reqwest::header::RANGE, v);
-        }
-    }
-
-    map
+    crate::http_client::build_sanitized_headers(custom, default_ua, default_referer, range)
 }
 
 fn resolve_query_headers(

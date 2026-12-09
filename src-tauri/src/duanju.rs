@@ -144,15 +144,13 @@ pub async fn get_duanju_recommends(
         .buffered(3)
         .collect()
         .await;
-    for res in pages {
-        if let Ok(page) = res {
-            for item in page.results {
-                let norm = item.title.trim().to_ascii_lowercase();
-                if seen.insert(norm) {
-                    out.push(item);
-                    if out.len() >= limit {
-                        return Ok(out);
-                    }
+    for page in pages.into_iter().flatten() {
+        for item in page.results {
+            let norm = item.title.trim().to_ascii_lowercase();
+            if seen.insert(norm) {
+                out.push(item);
+                if out.len() >= limit {
+                    return Ok(out);
                 }
             }
         }

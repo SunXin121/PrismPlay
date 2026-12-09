@@ -1,9 +1,12 @@
 use crate::error::{AppError, AppResult};
+use crate::http_client::BoundedProxyClientCache;
+use crate::media_util::{beijing_offset, https_url};
+use crate::ssrf::normalize_base_url;
 use crate::models::{
     AnimeScheduleData, AnimeScheduleDay, AnimeScheduleItem, AnimeScheduleSlot, AnimeSettings,
     BangumiCalendarDay, BangumiCalendarItem, BangumiImages, BangumiSubject,
 };
-use chrono::{Datelike, FixedOffset, NaiveDate, TimeZone, Timelike, Utc};
+use chrono::{Datelike, NaiveDate, TimeZone, Timelike, Utc};
 use parking_lot::RwLock;
 use regex::Regex;
 use reqwest::Client;
@@ -75,8 +78,7 @@ struct BangumiTitleMatch {
 }
 
 pub struct AnimeScheduleService {
-    default_client: Client,
-    proxy_clients: RwLock<HashMap<String, Client>>,
+    clients: BoundedProxyClientCache,
     calendar_cache: RwLock<Option<CacheEntry<Vec<BangumiCalendarDay>>>>,
     schedule_cache: RwLock<HashMap<String, CacheEntry<AnimeScheduleData>>>,
     subject_cache: RwLock<HashMap<i64, CacheEntry<BangumiSubject>>>,
@@ -84,15 +86,13 @@ pub struct AnimeScheduleService {
 
 impl AnimeScheduleService {
     pub fn new() -> AppResult<Self> {
-        let default_client = Client::builder()
-            .pool_max_idle_per_host(4)
-            .pool_idle_timeout(Duration::from_secs(25))
-            .connect_timeout(Duration::from_secs(12))
-            .timeout(Duration::from_secs(24))
-            .build()?;
+        let clients = BoundedProxyClientCache::new(
+            Duration::from_secs(12),
+            Duration::from_secs(25),
+            None,
+        )?;
         Ok(Self {
-            default_client,
-            proxy_clients: RwLock::new(HashMap::new()),
+            clients,
             calendar_cache: RwLock::new(None),
             schedule_cache: RwLock::new(HashMap::new()),
             subject_cache: RwLock::new(HashMap::new()),
@@ -100,6 +100,7 @@ impl AnimeScheduleService {
     }
 
     pub fn clear_cache(&self) {
+        self.clients.clear();
         *self.calendar_cache.write() = None;
         self.schedule_cache.write().clear();
         self.subject_cache.write().clear();
@@ -148,31 +149,16 @@ impl AnimeScheduleService {
     }
 
     fn client_for(&self, proxy_url: &str) -> AppResult<Client> {
-        let trimmed = proxy_url.trim();
-        if trimmed.is_empty() {
-            return Ok(self.default_client.clone());
-        }
-        if let Some(c) = self.proxy_clients.read().get(trimmed) {
-            return Ok(c.clone());
-        }
-        let proxy = reqwest::Proxy::all(trimmed)
-            .map_err(|e| AppError::msg(format!("动漫代理地址无效: {e}")))?;
-        let client = Client::builder()
-            .proxy(proxy)
-            .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(30))
-            .build()?;
-        self.proxy_clients
-            .write()
-            .insert(trimmed.to_string(), client.clone());
-        Ok(client)
+        self.clients
+            .client_for(proxy_url)
+            .map_err(|e| AppError::msg(format!("动漫代理地址无效: {e}")))
     }
 
     fn bangumi_endpoint<'a>(source: &str, cfg: &'a AnimeSettings) -> (String, &'a str) {
         match source.trim() {
             "sakura" => (BANGUMI_SAKURA_API_BASE_URL.to_string(), ""),
             "custom-baseurl" => {
-                let b = cfg.bangumi_custom_base_url.trim().trim_end_matches('/');
+                let b = normalize_base_url(&cfg.bangumi_custom_base_url);
                 if b.is_empty() {
                     (DEFAULT_BANGUMI_BASE_URL.to_string(), "")
                 } else {
@@ -558,10 +544,6 @@ pub fn normalize_schedule_source(raw: &str) -> String {
     }
 }
 
-fn beijing_offset() -> FixedOffset {
-    FixedOffset::east_opt(8 * 3600).unwrap()
-}
-
 pub fn current_beijing_season(now_ts: i64) -> (&'static str, i32, u32) {
     let dt = beijing_offset()
         .timestamp_opt(now_ts, 0)
@@ -599,15 +581,6 @@ pub fn ts_to_beijing_hm_weekday(ts: i64) -> (String, usize) {
     let hm = format!("{:02}:{:02}", dt.hour(), dt.minute());
     let wd = dt.weekday().num_days_from_monday() as usize;
     (hm, wd)
-}
-
-fn https_url(raw: &str) -> String {
-    let t = raw.trim();
-    if let Some(rest) = t.strip_prefix("http://") {
-        format!("https://{rest}")
-    } else {
-        t.to_string()
-    }
 }
 
 fn parse_bgm_images(v: Option<&Value>) -> BangumiImages {
@@ -899,7 +872,7 @@ pub fn parse_anilist_schedules(
             continue;
         };
         let diff = airing_at - week_start_ts;
-        if diff < 0 || diff >= 7 * 86400 {
+        if !(0..7 * 86400).contains(&diff) {
             continue;
         }
         let wd = (diff / 86400) as usize;

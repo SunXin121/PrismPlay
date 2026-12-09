@@ -55,8 +55,7 @@ impl PancheckService {
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(6))
             .timeout(Duration::from_secs(12))
-            .redirect(reqwest::redirect::Policy::limited(5))
-            .danger_accept_invalid_certs(true)
+            .redirect(crate::http_client::ssrf_redirect_policy(false, 5))
             .build()?;
         Ok(Self {
             http,
@@ -373,7 +372,7 @@ impl PancheckService {
     async fn check_aliyun(&self, url: &str) -> (bool, String, bool) {
         let Some(share_id) = url::Url::parse(url).ok().and_then(|u| {
             u.path_segments()
-                .and_then(|s| s.filter(|p| !p.is_empty()).last().map(ToString::to_string))
+                .and_then(|mut s| s.rfind(|p| !p.is_empty()).map(ToString::to_string))
         }) else {
             return (false, "无法提取阿里云盘 share_id".into(), false);
         };

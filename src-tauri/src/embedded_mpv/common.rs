@@ -134,7 +134,8 @@ impl LibMpv {
                 .get::<unsafe extern "C" fn() -> c_ulong>(b"mpv_client_api_version\0")
                 .ok()
                 .map(|f| {
-                    let v = (*f)() as u64;
+                    #[allow(clippy::useless_conversion)]
+                    let v = u64::from((*f)());
                     ((v >> 16) as u32, (v & 0xffff) as u32)
                 });
             let api_version = api_version_pair
@@ -292,7 +293,7 @@ pub fn is_render_api_unsupported_error(code: c_int) -> bool {
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub fn ensure_c_numeric_locale() {
     unsafe {
-        libc::setlocale(libc::LC_NUMERIC, b"C\0".as_ptr() as *const c_char);
+        libc::setlocale(libc::LC_NUMERIC, c"C".as_ptr());
     }
 }
 

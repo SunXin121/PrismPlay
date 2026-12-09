@@ -167,10 +167,7 @@ fn global_gl_loader() -> &'static GlLoader {
             })
             .map(|s| *s)
             .or_else(|| {
-                let p = libc::dlsym(
-                    libc::RTLD_DEFAULT,
-                    b"glXGetProcAddressARB\0".as_ptr() as *const c_char,
-                );
+                let p = libc::dlsym(libc::RTLD_DEFAULT, c"glXGetProcAddressARB".as_ptr());
                 if p.is_null() {
                     None
                 } else {
@@ -366,7 +363,7 @@ fn probe_native_display(widget: &gtk::GLArea) -> NativeDisplay {
         if type_name == "GdkWaylandDisplay" {
             let sym = libc::dlsym(
                 libc::RTLD_DEFAULT,
-                b"gdk_wayland_display_get_wl_display\0".as_ptr() as *const c_char,
+                c"gdk_wayland_display_get_wl_display".as_ptr(),
             );
             if !sym.is_null() {
                 let f: unsafe extern "C" fn(*mut c_void) -> *mut c_void = std::mem::transmute(sym);
@@ -378,7 +375,7 @@ fn probe_native_display(widget: &gtk::GLArea) -> NativeDisplay {
         } else if type_name == "GdkX11Display" {
             let sym = libc::dlsym(
                 libc::RTLD_DEFAULT,
-                b"gdk_x11_display_get_xdisplay\0".as_ptr() as *const c_char,
+                c"gdk_x11_display_get_xdisplay".as_ptr(),
             );
             if !sym.is_null() {
                 let f: unsafe extern "C" fn(*mut c_void) -> *mut c_void = std::mem::transmute(sym);
@@ -699,10 +696,8 @@ impl GtkEmbedUi {
                     let mut max_sz: c_int = 4096;
                     unsafe {
                         (fns.get_integerv)(GL_MAX_TEXTURE_SIZE, &mut max_sz);
-                        let get_str_ptr = resolve_gl_proc(
-                            ptr::null_mut(),
-                            b"glGetString\0".as_ptr() as *const c_char,
-                        );
+                        let get_str_ptr =
+                            resolve_gl_proc(ptr::null_mut(), c"glGetString".as_ptr());
                         if !get_str_ptr.is_null() {
                             let get_string: unsafe extern "C" fn(c_uint) -> *const c_char =
                                 std::mem::transmute(get_str_ptr);

@@ -842,41 +842,7 @@ impl Database {
     pub fn factory_reset(&self, keep_downloads: bool) -> AppResult<()> {
         let conn = self.conn.lock();
         conn.execute_batch("BEGIN IMMEDIATE TRANSACTION;")?;
-        let res = (|| -> AppResult<()> {
-            let tables = [
-                "app_settings",
-                "play_records",
-                "favorites",
-                "search_history",
-                "skip_configs",
-                "episode_filter_configs",
-                "episode_title_corrections",
-                "metadata_corrections",
-                "video_sources",
-                "source_scripts",
-                "danmaku_filters",
-                "danmaku_memory",
-                "danmaku_cache",
-                "saved_quark_files",
-                "netdisk_saved_files",
-                "anime_downloaded_episodes",
-                "anime_subscriptions",
-                "iptv_channels_cache",
-                "iptv_sources",
-                "epg_cache",
-                "web_live_sources",
-                "notifications",
-                "global_kv",
-            ];
-            for tbl in tables {
-                let _ = conn.execute(&format!("DELETE FROM {tbl}"), []);
-            }
-            if !keep_downloads {
-                let _ = conn.execute("DELETE FROM download_tasks", []);
-            }
-            Ok(())
-        })();
-        match res {
+        match Self::clear_user_tables(&conn, keep_downloads) {
             Ok(()) => {
                 conn.execute_batch("COMMIT;")?;
                 Ok(())
@@ -886,6 +852,41 @@ impl Database {
                 Err(e)
             }
         }
+    }
+
+    fn clear_user_tables(conn: &Connection, keep_downloads: bool) -> AppResult<()> {
+        let tables = [
+            "app_settings",
+            "play_records",
+            "favorites",
+            "search_history",
+            "skip_configs",
+            "episode_filter_configs",
+            "episode_title_corrections",
+            "metadata_corrections",
+            "video_sources",
+            "source_scripts",
+            "danmaku_filters",
+            "danmaku_memory",
+            "danmaku_cache",
+            "saved_quark_files",
+            "netdisk_saved_files",
+            "anime_downloaded_episodes",
+            "anime_subscriptions",
+            "iptv_channels_cache",
+            "iptv_sources",
+            "epg_cache",
+            "web_live_sources",
+            "notifications",
+            "global_kv",
+        ];
+        for tbl in tables {
+            conn.execute(&format!("DELETE FROM {tbl}"), [])?;
+        }
+        if !keep_downloads {
+            conn.execute("DELETE FROM download_tasks", [])?;
+        }
+        Ok(())
     }
 
     pub fn load_settings(&self) -> AppResult<AppSettings> {
